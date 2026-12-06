@@ -379,11 +379,22 @@ describe("CACMin deployment contracts", () => {
 		);
 		expect(workflow).toContain("RELEASE_TAG: $" + "{{ github.ref_name }}");
 		expect(workflow).toContain("runs-on: [self-hosted, X64]");
-		expect(workflow).toContain("lxc exec tgbot");
+		expect(workflow).toContain("cacmin-deploy@192.168.0.170");
 		expect(workflow).toContain(
-			'cacmin-bot-auto-update --release "$RELEASE_TAG" --force',
+			"sudo /usr/local/bin/cacmin-bot-deploy $RELEASE_TAG",
 		);
 		expect(workflow).not.toContain("envs: RELEASE_TAG");
+	});
+
+	it("routes the deploy through the root-owned helper, never runner-side LXD", () => {
+		const workflow = readFileSync(
+			join(REPO_ROOT, ".github", "workflows", "build.yml"),
+			"utf8",
+		);
+		expect(workflow).toContain("cacmin-bot-deploy");
+		// Generic runner clones have no lxc client by design; the helper on
+		// nodev2 is the only path that execs into tgbot.
+		expect(workflow).not.toContain("lxc exec");
 	});
 
 	it.each([
