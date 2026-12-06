@@ -2,6 +2,6 @@ name: canary
 on: workflow_dispatch
 jobs:
   ping:
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, linux, x64, runner-class-cac]
     steps:
       - run: echo "picked up by $RUNNER_NAME"
