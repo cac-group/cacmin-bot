@@ -1,6 +1,6 @@
 {
 	"name": "cac-admin-bot",
-	"version": "5.1.0",
+	"version": "5.1.1",
 	"description": "Cosmos Airdrops Chat Admin Bot",
 	"main": "dist/bot.js",
 	"scripts": {
