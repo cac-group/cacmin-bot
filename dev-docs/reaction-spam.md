@@ -6,7 +6,8 @@ Applies to `src/handlers/reactionSpam.ts` and `src/handlers/spamReacts.ts`.
 
 Every group reaction is logged. Before any enforcement the handler skips:
 
-- **Elevated users** (`checkIsElevated`: `owner`, `admin`, `elevated`).
+- **Exempt users** (`isExemptFromAutomatedModeration`: `whitelist = 1`,
+  `owner`, or `admin`). The `elevated` role is not exempt.
 - **Established users** — either `users.message_count >= 5`
   (`NEW_USER_MESSAGE_LIMIT`) **or** a tracked account at least 14 days old
   (`NEW_USER_MAX_AGE_SECONDS`). Counts are incremented by the message filter,
@@ -16,33 +17,35 @@ Every group reaction is logged. Before any enforcement the handler skips:
 - **Reaction removals** (`new_reaction.length === 0`) and users already
   actioned this session.
 
-So enforcement only ever targets new accounts that have no elevated role.
+So enforcement only ever targets new accounts that are not whitelisted, owners,
+or admins. Elevated users have no moderation immunity.
 The dual condition (Option B, 2026-09-13) exists because ~1,500 long-time
 members have zero indexed group messages; without the age fallback they would
 stay classified as new forever.
 
 ## Enforcement methods
 
-Both methods **jail** (temporary mute), never ban or kick:
+Both methods **kick** (ban + immediate unban — the Bot API's only way to
+remove a member; rejoin stays allowed):
 
 1. **Profile match.** `getChat` bio / personal-channel title is tested against
    built-in patterns plus DB patterns managed by `/addspamreact` etc. On match
-   the user is jailed and a fun message is posted.
+   the user is kicked and a fun message is posted.
 2. **Velocity.** 3 reactions within 60 seconds (`VELOCITY_REACTION_LIMIT` /
-   `VELOCITY_WINDOW_MS`) triggers a jail. The tracker is keyed `userId:chatId`
+   `VELOCITY_WINDOW_MS`) triggers a kick. The tracker is keyed `userId:chatId`
    and cleared on action.
 
-Jailing calls `JailService.jailUser` (sets `users.muted_until`, writes a
-`jailed` audit row) and `restrictChatMember` with all sending permissions off
-for `REACTION_SPAM_JAIL_MINUTES` (default 1440 = 24h). `cleanExpiredJails`
-restores access on expiry. Both detection methods use in-memory state, so a
-restart clears the short window.
+The `users` DB record is never deleted. Both detection methods use in-memory
+state, so a restart clears the short window.
 
-## No bans, no kicks
+## Kicks restored
 
-As of 2026-09-14 the bot has **zero** `banChatMember`/`unbanChatMember` calls.
-Reaction spam is jailed, not kicked; identity blocks are jailed too (see
-`identity-blocks.md`). Kicking is intentionally not used.
+As of 2026-09-14 the bot had zero `banChatMember`/`unbanChatMember` calls and
+jailed reaction spammers instead. On 2026-12-06 that was reverted by owner
+request: reaction spam is removed from the group again, with the original fun
+messages ("Be gone thot!", the virginity line, shadow realm, etc.). Identity
+blocks are still jailed (see `identity-blocks.md`); no other ban/kick paths
+were added.
 
 ## History note
 

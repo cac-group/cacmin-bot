@@ -141,9 +141,6 @@ interface Config {
 	/** Minutes an identity-blocked user is jailed instead of permanently banned */
 	identityBlockJailMinutes: number;
 
-	/** Minutes a reaction-spam offender is jailed (never banned/kicked) */
-	reactionSpamJailMinutes: number;
-
 	/**
 	 * Seconds added to a user's rejoin cooldown on each leave/rejoin, and the
 	 * size of the first mute. The mute pauses while the user is away. 0 disables.
@@ -195,7 +192,7 @@ interface Config {
 		newUserMessageLimit: number;
 		/** Account age (seconds) after which a member is treated as established */
 		newUserMaxAgeSeconds: number;
-		/** Max reactions allowed within the window before a velocity jail */
+		/** Max reactions allowed within the window before a velocity kick */
 		velocityReactionLimit: number;
 		/** Time window in milliseconds for velocity tracking */
 		velocityWindowMs: number;
@@ -205,8 +202,8 @@ interface Config {
 		establishedCacheCleanupIntervalMs: number;
 		/** Built-in bio patterns that indicate a spam bot */
 		bioPatterns: RegExp[];
-		/** Fun messages randomly selected when jailing a reaction spammer */
-		jailMessages: string[];
+		/** Fun messages randomly selected when kicking a reaction spammer */
+		kickMessages: string[];
 	};
 
 	/** Gambling (/roll) economics */
@@ -410,11 +407,13 @@ const DEFAULT_SPAM_BIO_PATTERNS = [
 	/elon\s*musk/i, // Elon Musk crypto scam channels
 ];
 
-/** Fun reaction-spam jail messages (content constant, not env-tunable). */
-const DEFAULT_REACTION_JAIL_MESSAGES = [
-	"{name} has been jailed for spamming reactions.",
+/** Fun reaction-spam kick messages (content constant, not env-tunable). */
+const DEFAULT_REACTION_KICK_MESSAGES = [
+	"Be gone thot!",
+	"{name} is banished, our members' virginity remains untarnished.",
 	"{name} tried to corrupt the chat. The horny police have intervened.",
-	"{name} is cooling off in horny jail for reaction spam.",
+	"Begone, spam demon! {name} has been yeeted into the void.",
+	"{name} was sent to the shadow realm for being too spicy.",
 ];
 
 /**
@@ -503,10 +502,6 @@ export const config: Config = {
 		process.env.IDENTITY_BLOCK_JAIL_MINUTES,
 		1440,
 	),
-	reactionSpamJailMinutes: parseNonNegativeInteger(
-		process.env.REACTION_SPAM_JAIL_MINUTES,
-		1440,
-	),
 	rejoinCooldownSeconds: envInt("REJOIN_COOLDOWN_SECONDS", 60 * 60),
 	spamLimit: {
 		maxMessages: parseNonNegativeInteger(
@@ -552,7 +547,7 @@ export const config: Config = {
 			1_200_000,
 		),
 		bioPatterns: DEFAULT_SPAM_BIO_PATTERNS,
-		jailMessages: DEFAULT_REACTION_JAIL_MESSAGES,
+		kickMessages: DEFAULT_REACTION_KICK_MESSAGES,
 	},
 	gambling: {
 		minBet: envPositive("GAMBLING_MIN_BET", 0.1),

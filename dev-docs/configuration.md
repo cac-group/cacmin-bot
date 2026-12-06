@@ -40,7 +40,7 @@ Migration files are historical snapshots and keep their own frozen constants.
 | `identityCrawl*` | crawl throttle and 429 retry budget |
 | `botIdentity` | support username, sticker pack name and file id |
 
-Content constants (`reactionSpam.bioPatterns`, `reactionSpam.jailMessages`,
+Content constants (`reactionSpam.bioPatterns`, `reactionSpam.kickMessages`,
 `botIdentity.cacgifsFirstStickerId`) are literals in `config.ts`; they are
 centralized but not env-tunable.
 

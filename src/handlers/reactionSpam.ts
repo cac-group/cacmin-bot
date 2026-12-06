@@ -1,10 +1,11 @@
 /**
  * Reaction-based spam detection handler for the CAC Admin Bot.
- * Monitors chat reactions and jails users detected as spam bots via two methods:
- * 1. Bio pattern matching - immediate jail if bio matches known spam patterns
- * 2. Velocity detection - jail if a new user reacts to many messages rapidly
+ * Monitors chat reactions and kicks users detected as spam bots via two methods:
+ * 1. Bio pattern matching - immediate kick if bio matches known spam patterns
+ * 2. Velocity detection - kick if a new user reacts to many messages rapidly
  *
- * Enforcement is always a temporary jail (mute); the bot never bans or kicks.
+ * Enforcement is a kick (ban + immediate unban; rejoin allowed). DB records
+ * are never purged.
  *
  * Only new users (fewer than `config.reactionSpam.newUserMessageLimit` lifetime
  * group messages) are checked; established and elevated users are exempt.
@@ -16,11 +17,10 @@ import type { Context, Telegraf } from "telegraf";
 import type { Chat, User } from "telegraf/types";
 import { config } from "../config";
 import { get } from "../database";
-import { JailService } from "../services/jailService";
 import { ensureUserExists } from "../services/userService";
 import { dedupeResponse } from "../utils/autoDelete";
 import { logger, StructuredLogger } from "../utils/logger";
-import { checkIsElevated } from "../utils/roles";
+import { isExemptFromAutomatedModeration } from "../utils/roles";
 import { getDbSpamReacts } from "./spamReacts";
 
 /**
@@ -30,7 +30,7 @@ import { getDbSpamReacts } from "./spamReacts";
 const reactionTracker = new Map<string, number[]>();
 
 /**
- * Set of users already actioned this session to avoid duplicate jails.
+ * Set of users already actioned this session to avoid duplicate kicks.
  * Key format: `${userId}:${chatId}`
  */
 const handledUsers = new Set<string>();
@@ -106,21 +106,21 @@ function detectSpamProfile(
 }
 
 /**
- * Gets a random jail message, replacing {name} with the user's name.
+ * Gets a random kick message, replacing {name} with the user's name.
  * If the user has a username, the name is rendered as an HTML link to their profile.
  *
- * @param user - The user being jailed
- * @returns Formatted jail message with HTML link
+ * @param user - The user being kicked
+ * @returns Formatted kick message with HTML link
  */
-function getJailMessage(user: User): string {
+function getKickMessage(user: User): string {
 	const displayName =
 		user.first_name + (user.last_name ? ` ${user.last_name}` : "");
 	const nameHtml = user.username
 		? `<a href="https://t.me/${user.username}">${escapeHtml(displayName)}</a>`
 		: escapeHtml(displayName);
 	const template =
-		config.reactionSpam.jailMessages[
-			Math.floor(Math.random() * config.reactionSpam.jailMessages.length)
+		config.reactionSpam.kickMessages[
+			Math.floor(Math.random() * config.reactionSpam.kickMessages.length)
 		];
 	return template.replace("{name}", nameHtml);
 }
@@ -139,14 +139,14 @@ function escapeHtml(text: string): string {
 }
 
 /**
- * Sends a jail announcement message, replacing a recent response for the user.
+ * Sends a kick announcement message, replacing a recent response for the user.
  *
  * @param telegram - Telegram API instance
  * @param chatId - Chat to send the message in
  * @param message - HTML-formatted message text
  * @param replyToMessageId - Message ID to reply to
  */
-async function sendJailAnnouncement(
+async function sendKickAnnouncement(
 	telegram: Telegraf<Context>["telegram"],
 	chatId: number,
 	userId: number,
@@ -164,7 +164,7 @@ async function sendJailAnnouncement(
 		telegram,
 		chatId,
 		userId,
-		"spam-jail-announcement",
+		"spam-kick-announcement",
 		sent.message_id,
 	);
 }
@@ -221,26 +221,39 @@ function checkReactionVelocity(userId: number, chatId: number): boolean {
 }
 
 /**
- * Jails a reaction spammer for a bounded period (mute, never ban or kick).
+ * Removes a reaction spammer from the group: ban + immediate unban. This is
+ * the standard Telegram kick — the Bot API has no separate "remove member"
+ * call. The user may rejoin via invite link. The users DB record is kept
+ * untouched.
  *
  * @param telegram - Telegram API instance
- * @param chatId - Chat to jail in
- * @param user - User to jail
+ * @param chatId - Chat to kick the user from
+ * @param user - User to kick
  */
-async function jailSpammer(chatId: number, user: User): Promise<void> {
-	const minutes = config.reactionSpamJailMinutes;
+async function kickSpammer(
+	telegram: Telegraf<Context>["telegram"],
+	chatId: number,
+	user: User,
+): Promise<void> {
 	ensureUserExists(user.id, user.username || `user_${user.id}`);
-	const { mutedUntil } = JailService.jailUser({
-		userId: user.id,
-		durationMinutes: minutes,
-		metadata: { reason: "reaction_spam" },
-	});
-	await JailService.applyTelegramMute(
-		user.id,
-		chatId,
-		mutedUntil,
-		"reaction_spam",
-	);
+	await telegram.banChatMember(chatId, user.id);
+	try {
+		await telegram.unbanChatMember(chatId, user.id);
+	} catch (error) {
+		// A stuck ban is permanent (no cleanExpiredJails recovery anymore), so
+		// retry once and flag loudly if the unban still fails.
+		try {
+			await telegram.unbanChatMember(chatId, user.id);
+		} catch (retryError) {
+			StructuredLogger.logSecurityEvent("Failed to unban kicked spammer", {
+				userId: user.id,
+				chatId,
+				operation: "reaction_spam_kick_unban",
+				error: `${error}; retry: ${retryError}`,
+			});
+			throw retryError;
+		}
+	}
 }
 
 /**
@@ -325,14 +338,14 @@ function pruneReactionTracker(): void {
  * and reaction velocity tracking.
  *
  * Detection methods:
- * 1. Bio check: If a new user's bio matches spam patterns, jail immediately
+ * 1. Bio check: If a new user's bio matches spam patterns, kick immediately
  * 2. Velocity check: If a new user reacts to 3+ messages within 60 seconds,
- *    jail for reaction spam
+ *    kick for reaction spam
  *
  * Features:
  * - Logs all reactions for audit trail
- * - Jails (never bans or kicks); the mute expires and cleanup restores access
- * - Sends a fun jail message to the chat
+ * - Kicks (ban + immediate unban); user may rejoin, DB record untouched
+ * - Sends a fun kick message to the chat
  * - Elevated users and established members (5+ messages) are exempt
  * - Detailed logging for debugging detection failures
  *
@@ -392,9 +405,10 @@ export function registerReactionSpamHandler(bot: Telegraf<Context>): void {
 			newReactions: reaction.new_reaction.length,
 		});
 
-		// Skip checks for elevated users (owner, admin, elevated)
-		if (checkIsElevated(user.id)) {
-			logger.debug("Skipping spam check for elevated user", {
+		// Skip checks for whitelisted users, owners, and admins. Elevated users
+		// are deliberately not exempt; their role carries no moderation immunity.
+		if (isExemptFromAutomatedModeration(user.id)) {
+			logger.debug("Skipping spam check for exempt user", {
 				userId: user.id,
 			});
 			return;
@@ -451,20 +465,20 @@ export function registerReactionSpamHandler(bot: Telegraf<Context>): void {
 				});
 
 				try {
-					await jailSpammer(chat.id, user);
+					await kickSpammer(ctx.telegram, chat.id, user);
 					handledUsers.add(userChatKey);
 					reactionTracker.delete(userChatKey);
 
-					const jailMessage = getJailMessage(user);
-					await sendJailAnnouncement(
+					const kickMessage = getKickMessage(user);
+					await sendKickAnnouncement(
 						ctx.telegram,
 						chat.id,
 						user.id,
-						jailMessage,
+						kickMessage,
 						reaction.message_id,
 					);
 
-					logger.info("[AUTO_JAIL]", {
+					logger.info("[AUTO_KICK]", {
 						userId: user.id,
 						username: user.username,
 						firstName: user.first_name,
@@ -473,11 +487,11 @@ export function registerReactionSpamHandler(bot: Telegraf<Context>): void {
 						patternSource: spamMatch.patternSource,
 						matchedValue: matchedValue?.substring(0, 100),
 					});
-				} catch (jailError) {
-					logger.error("Failed to jail spammer (profile)", {
+				} catch (kickError) {
+					logger.error("Failed to kick spammer (profile)", {
 						userId: user.id,
 						chatId: chat.id,
-						error: jailError,
+						error: kickError,
 					});
 				}
 				return; // Already handled
@@ -505,31 +519,31 @@ export function registerReactionSpamHandler(bot: Telegraf<Context>): void {
 			);
 
 			try {
-				await jailSpammer(chat.id, user);
+				await kickSpammer(ctx.telegram, chat.id, user);
 				handledUsers.add(userChatKey);
 				reactionTracker.delete(userChatKey);
 
-				const jailMessage = getJailMessage(user);
-				await sendJailAnnouncement(
+				const kickMessage = getKickMessage(user);
+				await sendKickAnnouncement(
 					ctx.telegram,
 					chat.id,
 					user.id,
-					jailMessage,
+					kickMessage,
 					reaction.message_id,
 				);
 
-				logger.info("[AUTO_JAIL]", {
+				logger.info("[AUTO_KICK]", {
 					userId: user.id,
 					username: user.username,
 					firstName: user.first_name,
 					chatId: chat.id,
 					reason: "reaction_velocity",
 				});
-			} catch (jailError) {
-				logger.error("Failed to jail spammer (velocity)", {
+			} catch (kickError) {
+				logger.error("Failed to kick spammer (velocity)", {
 					userId: user.id,
 					chatId: chat.id,
-					error: jailError,
+					error: kickError,
 				});
 			}
 		}
