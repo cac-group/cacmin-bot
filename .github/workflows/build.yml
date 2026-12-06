@@ -86,8 +86,15 @@ jobs:
     continue-on-error: true
 
     steps:
-      - name: Deploy to production via LXD
+      - name: Deploy to production via nodev2 helper
         run: |
-          lxc exec tgbot -- /usr/local/libexec/cacmin-bot-auto-update --release "$RELEASE_TAG" --force
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$CACMIN_DEPLOY_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -t ed25519 192.168.0.170 >> ~/.ssh/known_hosts 2>/dev/null
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes cacmin-deploy@192.168.0.170 \
+            "sudo /usr/local/bin/cacmin-bot-deploy $RELEASE_TAG"
+          rm -f ~/.ssh/deploy_key
         env:
           RELEASE_TAG: ${{ github.ref_name }}
+          CACMIN_DEPLOY_KEY: ${{ secrets.CACMIN_DEPLOY_KEY }}
