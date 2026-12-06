@@ -319,6 +319,31 @@ export class RateLimitService {
 		}
 	}
 
+	/**
+	 * Force-remove a live rate-limit mute regardless of the remaining window.
+	 * Used by admin reset/clear commands; callers should normally clear usage
+	 * first so the user does not get re-muted on the next message.
+	 */
+	static async forceReleaseMute(
+		bot: Telegraf<Context>,
+		chatId: number,
+		userId: number,
+	): Promise<boolean> {
+		const mute = get<MuteRow>(
+			"SELECT * FROM user_rate_limit_mutes WHERE user_id = ? AND kind = 'rate_limit'",
+			[userId],
+		);
+		if (!mute) return true;
+		execute(
+			"UPDATE user_rate_limit_mutes SET muted_until = 0 WHERE user_id = ? AND kind = 'rate_limit'",
+			[userId],
+		);
+		return releaseMute(
+			{ telegram: bot.telegram, chatId, userId },
+			"rate_limit",
+		);
+	}
+
 	/** Clear a chat mute and restore its captured permissions when no window is full. */
 	static async releaseMuteIfAllowed(
 		bot: Telegraf<Context>,

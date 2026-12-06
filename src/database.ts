@@ -360,6 +360,7 @@ export const initDb = (): void => {
       restricted_action TEXT,
       metadata TEXT,
       restricted_until INTEGER,
+      created_by INTEGER,
       created_at INTEGER DEFAULT (strftime('%s', 'now'))
     );
   `);

@@ -9,7 +9,7 @@
 
 import type { Context, Telegraf } from "telegraf";
 import { bold, code, fmt } from "telegraf/format";
-import { elevatedAdminOnly } from "../middleware";
+import { adminOrHigher, elevatedOrHigher } from "../middleware";
 import { SharedAccountService } from "../services/sharedAccountService";
 import { UnifiedWalletService } from "../services/unifiedWalletService";
 import { logger, StructuredLogger } from "../utils/logger";
@@ -24,7 +24,7 @@ function splitCommandArgs(text: string): string[] {
  * Registers all shared account commands
  */
 export function registerSharedAccountCommands(bot: Telegraf): void {
-	bot.command("createshared", elevatedAdminOnly, handleCreateShared);
+	bot.command("createshared", elevatedOrHigher, handleCreateShared);
 	bot.command("deleteshared", handleDeleteShared);
 	bot.command("grantaccess", handleGrantAccess);
 	bot.command("revokeaccess", handleRevokeAccess);
@@ -35,13 +35,13 @@ export function registerSharedAccountCommands(bot: Telegraf): void {
 	bot.command("myshared", handleMyShared);
 	bot.command("sharedinfo", handleSharedInfo);
 	bot.command("sharedhistory", handleSharedHistory);
-	bot.command("listshared", elevatedAdminOnly, handleListShared);
+	bot.command("listshared", adminOrHigher, handleListShared);
 }
 
 /**
  * /createshared - Creates a new shared account
  * Usage: /createshared <name> <display_name> [description]
- * Permission: Owner/Elevated Admin only
+ * Permission: Elevated or owner only
  */
 async function handleCreateShared(ctx: Context): Promise<void> {
 	try {
@@ -774,7 +774,7 @@ async function handleSharedHistory(ctx: Context): Promise<void> {
 /**
  * /listshared - Lists all shared accounts (admin only)
  * Usage: /listshared
- * Permission: Elevated admin only
+ * Permission: Admin or owner only
  */
 async function handleListShared(ctx: Context): Promise<void> {
 	try {

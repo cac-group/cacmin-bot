@@ -143,16 +143,16 @@ export const adminOrHigher: MiddlewareFn<Context> = (ctx, next) => {
 
 /**
  * Middleware that restricts command access to elevated or higher roles (elevated, admin, owner).
- * The elevated role provides read-access and limited modification capabilities, suitable for
- * moderators who need visibility but not full administrative control.
+ * The elevated role is a trusted-user tier: it may create shared accounts but has
+ * no moderation, list, role, or system-administration command access.
  *
  * @param ctx - Telegraf context object containing user information
  * @param next - Next middleware function to call if user has sufficient permissions
  * @returns Promise that resolves with error message if unauthorized, or continues to next middleware
  *
  * @example
- * // Apply to moderator-level commands
- * bot.command('viewstats', elevatedOrHigher, (ctx) => {
+ * // Apply to elevated-tier commands
+ * bot.command('createshared', elevatedOrHigher, (ctx) => {
  *   // Elevated users, admins, and owners can reach this handler
  * });
  */
@@ -190,12 +190,3 @@ export const elevatedOrHigher: MiddlewareFn<Context> = (ctx, next) => {
 	});
 	return ctx.reply("You do not have permission to use this command.");
 };
-
-/**
- * Alias for elevatedOrHigher middleware.
- * Used for commands that should be accessible to elevated users and above.
- * Note: Despite the name suggesting "admin only", this actually includes elevated users.
- *
- * @deprecated Consider using explicit `elevatedOrHigher` middleware instead for clarity.
- */
-export const elevatedAdminOnly = elevatedOrHigher;

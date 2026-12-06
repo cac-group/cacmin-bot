@@ -80,10 +80,13 @@ export function initTestDatabase(): Database {
 
     CREATE TABLE IF NOT EXISTS global_restrictions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      restriction TEXT NOT NULL UNIQUE,
+      restriction TEXT NOT NULL,
       restricted_action TEXT,
       metadata TEXT,
-      created_at INTEGER DEFAULT (strftime('%s', 'now'))
+      restricted_until INTEGER,
+      created_by INTEGER,
+      created_at INTEGER DEFAULT (strftime('%s', 'now')),
+      UNIQUE(restriction, restricted_action)
     );
 
     CREATE TABLE IF NOT EXISTS blacklist (

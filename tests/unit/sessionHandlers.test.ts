@@ -10,7 +10,7 @@ import {
 	clearSession,
 	handleSessionText,
 } from "../../src/handlers/callbacks";
-import { addUserRestriction } from "../../src/services/userService";
+import { addUserRestriction, getUserById, setUserRole } from "../../src/services/userService";
 import {
 	createMockContext,
 	createAdminContext,
@@ -30,6 +30,9 @@ vi.mock("../../src/utils/roles", () => ({
 	isImmuneToModeration: vi.fn((userId: number) => userId === 111111111),
 	isAdmin: vi.fn((userId: number) => userId === 222222222),
 	isOwner: vi.fn((userId: number) => userId === 111111111),
+	isAdminOrOwner: vi.fn(
+		(userId: number) => userId === 111111111 || userId === 222222222,
+	),
 	checkIsElevated: vi.fn((userId: number) => userId === 222222222),
 }));
 
@@ -193,6 +196,23 @@ describe("Session handlers", () => {
 		ctx = createAdminContext({ userId, messageText: "@user abc" });
 		await handleSessionText(ctx as any);
 		expect(wasTextReplied(ctx, "Invalid duration")).toBe(true);
+	});
+
+	it("should reject an admin revoking another admin via the menu", async () => {
+		const adminId = 222222222;
+		setSession(adminId, "role_revoke", 1, {});
+		const ctx = createAdminContext({ userId: adminId, messageText: "555" });
+		vi.mocked(getUserById).mockReturnValueOnce({
+			id: 555,
+			username: "other_admin",
+			role: "admin",
+		} as never);
+
+		await handleSessionText(ctx as any);
+
+		expect(setUserRole).not.toHaveBeenCalled();
+		expect(wasTextReplied(ctx, "only revoke elevated")).toBe(true);
+		expect(getSession(adminId)).toBeNull();
 	});
 
 	it("should apply random_delete restrictions from interactive step 4", async () => {

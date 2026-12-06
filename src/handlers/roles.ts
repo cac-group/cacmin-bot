@@ -5,8 +5,8 @@
  *
  * Role Hierarchy:
  * - owner: Full control, can promote admins and elevated users
- * - admin: Can elevate users and manage restrictions
- * - elevated: Can manage bot functions but cannot assign roles
+ * - admin: Can elevate users, moderate, and manage restrictions/lists
+ * - elevated: Trusted user; can create shared accounts, no admin commands
  * - pleb: Default role for all users
  *
  * @module handlers/roles
@@ -15,11 +15,7 @@
 import type { Context, Telegraf } from "telegraf";
 import { config } from "../config";
 import { execute, query } from "../database";
-import {
-	adminOrHigher,
-	elevatedAdminOnly,
-	ownerOnly,
-} from "../middleware/index";
+import { adminOrHigher, ownerOnly } from "../middleware/index";
 import type { User } from "../types";
 import { StructuredLogger } from "../utils/logger";
 import { resolveTargetUser } from "../utils/userResolver";
@@ -165,6 +161,15 @@ export const registerRoleHandlers = (bot: Telegraf<Context>) => {
 		}
 
 		try {
+			const targetUser = query<User>("SELECT * FROM users WHERE id = ?", [
+				target.userId,
+			])[0];
+			if (targetUser?.role === "admin" || targetUser?.role === "owner") {
+				return ctx.reply(
+					"Cannot demote an admin or owner with /elevate. Use /revoke instead.",
+				);
+			}
+
 			execute(
 				"INSERT INTO users (id, username, role) VALUES (?, ?, ?) " +
 					"ON CONFLICT(id) DO UPDATE SET role = ?, username = COALESCE(?, username)",
@@ -225,6 +230,13 @@ export const registerRoleHandlers = (bot: Telegraf<Context>) => {
 		}
 
 		try {
+			const targetUser = query<User>("SELECT * FROM users WHERE id = ?", [
+				target.userId,
+			])[0];
+			if (targetUser?.role === "owner") {
+				return ctx.reply("Owners cannot be demoted via /makeadmin.");
+			}
+
 			execute(
 				"INSERT INTO users (id, username, role) VALUES (?, ?, ?) " +
 					"ON CONFLICT(id) DO UPDATE SET role = ?, username = COALESCE(?, username)",
@@ -332,14 +344,14 @@ export const registerRoleHandlers = (bot: Telegraf<Context>) => {
 	 * Lists all users with elevated privileges (owner, admin, elevated).
 	 * Organized by role hierarchy.
 	 *
-	 * Permission: Elevated admin or owner (enforced by elevatedAdminOnly middleware)
+	 * Permission: Admin or owner (enforced by adminOrHigher middleware)
 	 *
 	 * @param ctx - Telegraf context
 	 *
 	 * @example
 	 * Usage: /listadmins
 	 */
-	bot.command("listadmins", elevatedAdminOnly, async (ctx) => {
+	bot.command("listadmins", adminOrHigher, async (ctx) => {
 		try {
 			const privilegedUsers = query<User>(
 				"SELECT id, username, role FROM users WHERE role IN ('owner', 'admin', 'elevated') ORDER BY CASE role WHEN 'owner' THEN 1 WHEN 'admin' THEN 2 WHEN 'elevated' THEN 3 END",

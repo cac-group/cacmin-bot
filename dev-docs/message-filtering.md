@@ -32,8 +32,8 @@ overwrites a long rate-limit mute.
 
 ## Flood limiter
 
-Before the character rate limits, every group message from a non-elevated user
-is passed to `spamLimiterService.recordMessage` (synchronous, in-memory sliding
+Before the character rate limits, every group message from a non-exempt user is
+passed to `spamLimiterService.recordMessage` (synchronous, in-memory sliding
 window of recent message IDs per `user:chat`). When more than
 `SPAM_LIMIT_MAX_MESSAGES` (default 5) arrive within `SPAM_LIMIT_WINDOW_MS`
 (default 5000), the service reports the sender's last
@@ -45,11 +45,11 @@ and the filter:
    `JailService.jailUser` (`users.muted_until` + jail event audit), and
 3. restricts them in Telegram until that time.
 
-No chat message is sent. Set `SPAM_LIMIT_MAX_MESSAGES=0` to disable. Owners,
-admins (already skipped earlier in the filter), and the `elevated` role are
-exempt. Because `recordMessage` clears the tracker when it fires and is
-synchronous with no `await`, concurrent handlers in the same update batch
-cannot each trigger a separate jail.
+No chat message is sent. Set `SPAM_LIMIT_MAX_MESSAGES=0` to disable. Whitelisted
+users, owners, and admins are exempt (they return earlier in the filter); the
+`elevated` role is not exempt. Because `recordMessage` clears the tracker when
+it fires and is synchronous with no `await`, concurrent handlers in the same
+update batch cannot each trigger a separate jail.
 
 ## Lifetime message counter
 

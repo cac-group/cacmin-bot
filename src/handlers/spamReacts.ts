@@ -17,6 +17,7 @@ import { execute, get, query } from "../database";
 import { adminOrHigher, ownerOnly } from "../middleware";
 import { spamReactFieldKeyboard } from "../utils/keyboards";
 import { logger, StructuredLogger } from "../utils/logger";
+import { isOwner } from "../utils/roles";
 import {
 	type CompiledPattern,
 	compileSafeRegex,
@@ -247,6 +248,7 @@ Field: ${existing.match_field}`,
 			return `#${r.id} [${r.match_field}] ${r.pattern}${desc} (${date})`;
 		});
 
+		const owner = Boolean(ctx.from?.id && isOwner(ctx.from.id));
 		await ctx.reply(
 			fmt`${bold("Spam Reaction Patterns")}
 
@@ -256,7 +258,47 @@ ${bold("Built-in patterns")} (always active):
 18+, secret place, onlyfans, adult content, private video, hot content, free nudes, dating site, sexy content, bonus scam, elon musk
 
 Use ${code("/removespamreact <id>")} to remove a pattern.`,
+			{
+				reply_markup: owner
+					? {
+							inline_keyboard: rows.map((row) => [
+								{
+									text: `Remove #${row.id}`,
+									callback_data: `delspam_${row.id}`,
+								},
+							]),
+						}
+					: undefined,
+			},
 		);
+	});
+
+	bot.action(/^delspam_(\d+)$/, async (ctx) => {
+		const userId = ctx.from?.id;
+		if (!userId || !isOwner(userId)) {
+			return ctx.answerCbQuery("Owner permissions required.");
+		}
+		const patternId = Number(ctx.match[1]);
+		const existing = get<SpamReactRow>(
+			"SELECT * FROM spam_patterns WHERE id = ?",
+			[patternId],
+		);
+		if (!existing) {
+			return ctx.answerCbQuery("That pattern no longer exists.");
+		}
+		execute("DELETE FROM spam_patterns WHERE id = ?", [patternId]);
+		invalidateSpamReactCache();
+		StructuredLogger.logSecurityEvent("Spam react pattern removed", {
+			userId,
+			operation: "remove_spam_react",
+			patternId,
+			pattern: existing.pattern,
+			matchField: existing.match_field,
+			source: "button",
+		});
+		const text = `Spam react pattern #${patternId} removed.`;
+		await ctx.editMessageText(text).catch(() => ctx.reply(text));
+		return ctx.answerCbQuery("Pattern removed.");
 	});
 
 	/**
@@ -315,7 +357,7 @@ Result: ${matches ? "MATCH" : "no match"}`,
 		await ctx.reply(
 			fmt`${bold("Spam Reaction Pattern Guide")}
 
-Spam reaction patterns are matched against the profiles of users who react to messages. If a low-message user's profile matches, they are jailed.
+Spam reaction patterns are matched against the profiles of users who react to messages. If a low-message user's profile matches, they are kicked.
 
 ${bold("Profile Fields:")}
 
@@ -446,7 +488,7 @@ export async function addPattern(
 Pattern: ${code(sanitized)}
 Field: ${field}${description ? `\nDescription: ${description}` : ""}
 
-Bots matching this in their profile will be auto-jailed on first reaction.`,
+Bots matching this in their profile will be auto-kicked on first reaction.`,
 	);
 }
 

@@ -114,11 +114,15 @@ export class RestrictionService {
 			[userId, now],
 		);
 
-		// Get global restrictions - only apply if user is NOT elevated
+		// Get global restrictions - whitelisted users, owners, and admins are
+		// exempt; the elevated role is not.
 		let globalRestrictions: GlobalAction[] = [];
-		const isElevated = user?.role === "elevated";
+		const exempt =
+			Boolean(user?.whitelist) ||
+			user?.role === "owner" ||
+			user?.role === "admin";
 
-		if (!isElevated) {
+		if (!exempt) {
 			globalRestrictions = query<GlobalAction>(
 				`SELECT id, restriction, restricted_action AS restrictedAction, metadata,
 				 restricted_until AS restrictedUntil, created_at AS createdAt

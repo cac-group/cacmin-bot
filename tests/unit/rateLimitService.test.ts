@@ -91,6 +91,48 @@ describe("RateLimitService", () => {
 		expect(mute?.muted_until).toBe(until);
 	});
 
+	it("force-releases a live rate-limit mute immediately", async () => {
+		const userId = 99012;
+		execute(
+			"INSERT OR IGNORE INTO users (id, username, role) VALUES (?, ?, 'pleb')",
+			[userId, `user_${userId}`],
+		);
+		RateLimitService.setLimits(userId, 10);
+		const restricts: Array<Record<string, boolean>> = [];
+		const telegram = {
+			getChatMember: async () => ({ status: "member" }),
+			restrictChatMember: async (
+				_chatId: number,
+				_userId: number,
+				params: { permissions: Record<string, boolean> },
+			) => {
+				restricts.push(params.permissions);
+			},
+			sendMessage: async () => ({}),
+		};
+		await RateLimitService.muteUser(
+			telegram as unknown as Telegram,
+			-100123,
+			userId,
+			Math.floor(Date.now() / 1000) + 3600,
+			"1h",
+		);
+		const released = await RateLimitService.forceReleaseMute(
+			{ telegram } as unknown as Parameters<
+				typeof RateLimitService.forceReleaseMute
+			>[0],
+			-100123,
+			userId,
+		);
+		expect(released).toBe(true);
+		expect(restricts[restricts.length - 1]?.can_send_messages).toBe(true);
+		expect(
+			query("SELECT kind FROM user_rate_limit_mutes WHERE user_id = ?", [
+				userId,
+			]),
+		).toEqual([]);
+	});
+
 	it("announces the mute and the later unmute with the @username", async () => {
 		const userId = 99007;
 		execute(

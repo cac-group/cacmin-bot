@@ -1,5 +1,6 @@
 import type { Context, Telegraf } from "telegraf";
 import { bold, code, fmt } from "telegraf/format";
+import type { InlineKeyboardMarkup } from "telegraf/types";
 import { config } from "../config";
 import { execute, get, query } from "../database";
 import { adminOrHigher } from "../middleware/index";
@@ -14,6 +15,7 @@ import type { User } from "../types";
 import { noKeyboard, rateLimitResetKeyboard } from "../utils/keyboards";
 import { StructuredLogger } from "../utils/logger";
 import { AmountPrecision } from "../utils/precision";
+import { isAdminOrOwner } from "../utils/roles";
 import { normalizeTxHash } from "../utils/txHash";
 import { formatUserIdDisplay, resolveUserId } from "../utils/userResolver";
 
@@ -58,6 +60,67 @@ function windowResetsAt(
 	const seconds = RateLimitService.windowSeconds(window);
 	const periodStart = Math.floor(now / seconds) * seconds;
 	return new Date((periodStart + seconds) * 1000).toISOString().slice(11, 16);
+}
+
+interface RateLimitRow {
+	user_id: number;
+	username: string | null;
+}
+
+function fetchRateLimits(): RateLimitRow[] {
+	return query<RateLimitRow>(
+		`SELECT rl.user_id, u.username
+		 FROM user_rate_limits rl
+		 LEFT JOIN users u ON u.id = rl.user_id
+		 ORDER BY u.username COLLATE NOCASE`,
+	);
+}
+
+function buildRateLimitKeyboard(rows: RateLimitRow[]): InlineKeyboardMarkup {
+	return {
+		inline_keyboard: rows.flatMap((row) => {
+			const name = row.username ? `@${row.username}` : String(row.user_id);
+			return [
+				[
+					{
+						text: `Reset usage ${name}`,
+						callback_data: `rlreset_${row.user_id}`,
+					},
+					{
+						text: `Clear config ${name}`,
+						callback_data: `rlclear_${row.user_id}`,
+					},
+				],
+			];
+		}),
+	};
+}
+
+function formatRateLimitList(
+	rows: RateLimitRow[],
+	now: number,
+): ReturnType<typeof fmt> {
+	const lines = rows.map((row) => {
+		const status = RateLimitService.getStatus(row.user_id, now);
+		if (!status) return null;
+		const remaining = windows
+			.map(
+				(window) =>
+					`${window}: ${status.limits[window] - status.usage[window]} remaining`,
+			)
+			.join(" \u00b7 ");
+		const name = row.username ? `@${row.username}` : `(${row.user_id})`;
+		return `${name}: ${remaining}`;
+	});
+	const valid = lines.filter((line): line is string => line !== null);
+	const resets = windows
+		.map((window) => `${window} ${windowResetsAt(window, now)} UTC`)
+		.join(" \u00b7 ");
+	return fmt`${bold(`Active rate limits (${valid.length} user${valid.length === 1 ? "" : "s"})`)}
+
+${valid.join("\n")}
+
+Resets: ${resets}`;
 }
 
 /** Register rate-limit status, administration, and JUNO reset commands. */
@@ -128,6 +191,13 @@ If a message would exceed any active window, it is deleted and the user is muted
 	bot.command("clearratelimit", adminOrHigher, async (ctx) => {
 		const target = resolveUserId(ctx.message?.text.split(/\s+/)[1] || "");
 		if (!target) return ctx.reply("Usage: /clearratelimit <user>");
+		if (config.groupChatId) {
+			await RateLimitService.forceReleaseMute(
+				bot,
+				config.groupChatId,
+				target,
+			).catch(() => false);
+		}
 		RateLimitService.clearLimits(target);
 		StructuredLogger.logSecurityEvent("Rate limit config cleared", {
 			tag: "admin",
@@ -145,6 +215,13 @@ If a message would exceed any active window, it is deleted and the user is muted
 		if (!target) return ctx.reply("Usage: /resetratelimit <user>");
 		if (!RateLimitService.getStatus(target))
 			return ctx.reply("That user has no configured rate limit.");
+		if (config.groupChatId) {
+			await RateLimitService.forceReleaseMute(
+				bot,
+				config.groupChatId,
+				target,
+			).catch(() => false);
+		}
 		RateLimitService.clearUsage(target);
 		StructuredLogger.logSecurityEvent("Rate limit usage and mute reset", {
 			tag: "admin",
@@ -160,36 +237,93 @@ If a message would exceed any active window, it is deleted and the user is muted
 	});
 
 	bot.command("listratelimits", adminOrHigher, async (ctx) => {
-		const rows = query<{ user_id: number; username: string | null }>(
-			`SELECT rl.user_id, u.username
-			 FROM user_rate_limits rl
-			 LEFT JOIN users u ON u.id = rl.user_id
-			 ORDER BY u.username COLLATE NOCASE`,
-		);
+		const rows = fetchRateLimits();
 		if (rows.length === 0)
 			return ctx.reply("No users currently have a rate limit configured.");
 		const now = Math.floor(Date.now() / 1000);
-		const lines = rows.map((row) => {
-			const status = RateLimitService.getStatus(row.user_id, now);
-			if (!status) return null;
-			const remaining = windows
-				.map(
-					(window) =>
-						`${window}: ${status.limits[window] - status.usage[window]} remaining`,
-				)
-				.join(" \u00b7 ");
-			const name = row.username ? `@${row.username}` : `(${row.user_id})`;
-			return `${name}: ${remaining}`;
+		await ctx.reply(formatRateLimitList(rows, now), {
+			reply_markup: buildRateLimitKeyboard(rows),
 		});
-		const valid = lines.filter((line): line is string => line !== null);
-		if (valid.length === 0)
-			return ctx.reply("No users currently have a rate limit configured.");
-		const resets = windows
-			.map((window) => `${window} ${windowResetsAt(window, now)} UTC`)
-			.join(" \u00b7 ");
-		return ctx.reply(
-			fmt`${bold(`Active rate limits (${valid.length} user${valid.length === 1 ? "" : "s"})`)}\n\n${valid.join("\n")}\n\nResets: ${resets}`,
-		);
+	});
+
+	bot.action(/^rlreset_(\d+)$/, async (ctx) => {
+		const adminId = ctx.from?.id;
+		if (!adminId || !isAdminOrOwner(adminId))
+			return ctx.answerCbQuery("Admin permissions required.");
+		const target = Number(ctx.match[1]);
+		if (!RateLimitService.getStatus(target))
+			return ctx.answerCbQuery("That user has no configured rate limit.");
+		if (config.groupChatId) {
+			await RateLimitService.forceReleaseMute(
+				bot,
+				config.groupChatId,
+				target,
+			).catch(() => false);
+		}
+		RateLimitService.clearUsage(target);
+		StructuredLogger.logSecurityEvent("Rate limit usage and mute reset", {
+			tag: "admin",
+			subtag: "resetratelimit",
+			grantedBy: adminId,
+			actorUsername: ctx.from?.username,
+			targetUserId: target,
+			operation: "reset_rate_limit",
+			source: "button",
+		});
+		const rows = fetchRateLimits();
+		const now = Math.floor(Date.now() / 1000);
+		const text =
+			rows.length > 0
+				? fmt`Usage and mute reset for ${formatUserIdDisplay(target)}.
+
+${formatRateLimitList(rows, now)}`
+				: `Usage and mute reset for ${formatUserIdDisplay(target)}. No rate limits remain.`;
+		await ctx
+			.editMessageText(text, {
+				reply_markup:
+					rows.length > 0 ? buildRateLimitKeyboard(rows) : undefined,
+			})
+			.catch(() => ctx.reply(text));
+		return ctx.answerCbQuery("Rate-limit usage reset.");
+	});
+
+	bot.action(/^rlclear_(\d+)$/, async (ctx) => {
+		const adminId = ctx.from?.id;
+		if (!adminId || !isAdminOrOwner(adminId))
+			return ctx.answerCbQuery("Admin permissions required.");
+		const target = Number(ctx.match[1]);
+		if (config.groupChatId) {
+			await RateLimitService.forceReleaseMute(
+				bot,
+				config.groupChatId,
+				target,
+			).catch(() => false);
+		}
+		RateLimitService.clearLimits(target);
+		StructuredLogger.logSecurityEvent("Rate limit config cleared", {
+			tag: "admin",
+			subtag: "clearratelimit",
+			grantedBy: adminId,
+			actorUsername: ctx.from?.username,
+			targetUserId: target,
+			operation: "clear_rate_limit",
+			source: "button",
+		});
+		const rows = fetchRateLimits();
+		const now = Math.floor(Date.now() / 1000);
+		const text =
+			rows.length > 0
+				? fmt`Rate limit cleared for ${formatUserIdDisplay(target)}.
+
+${formatRateLimitList(rows, now)}`
+				: `Rate limit cleared for ${formatUserIdDisplay(target)}. No rate limits remain.`;
+		await ctx
+			.editMessageText(text, {
+				reply_markup:
+					rows.length > 0 ? buildRateLimitKeyboard(rows) : undefined,
+			})
+			.catch(() => ctx.reply(text));
+		return ctx.answerCbQuery("Rate limit cleared.");
 	});
 
 	bot.command("ratelimitreset", async (ctx) => {

@@ -8,7 +8,8 @@ import {
 } from "../helpers/mockContext";
 
 vi.mock("../../src/middleware", () => ({
-	elevatedAdminOnly: vi.fn(),
+	adminOrHigher: vi.fn(),
+	elevatedOrHigher: vi.fn(),
 }));
 
 vi.mock("../../src/services/sharedAccountService", () => ({

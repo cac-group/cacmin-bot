@@ -19,6 +19,8 @@ export interface GlobalAction {
 	metadata?: string;
 	restrictedUntil?: number; // Unix timestamp, undefined = permanent
 	createdAt: number;
+	createdBy?: number; // Telegram user ID of the admin who added it
+	createdByUsername?: string; // Resolved from users for display
 }
 
 export interface Violation {

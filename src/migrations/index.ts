@@ -79,6 +79,10 @@ import {
 	isMigrationApplied as check018,
 	runMigration as run018,
 } from "./018_multi_denom";
+import {
+	isMigrationApplied as check019,
+	runMigration as run019,
+} from "./019_global_action_creator";
 
 interface Migration {
 	id: string;
@@ -195,6 +199,12 @@ const migrations: Migration[] = [
 		name: "multi_denom",
 		check: check018,
 		run: run018,
+	},
+	{
+		id: "019",
+		name: "global_action_creator",
+		check: check019,
+		run: run019,
 	},
 ];
 

@@ -46,7 +46,12 @@ import {
 } from "../utils/menuSession";
 import { AmountPrecision } from "../utils/precision";
 import { normalizeRandomDeleteChance } from "../utils/randomDelete";
-import { isAdmin, isImmuneToModeration, isOwner } from "../utils/roles";
+import {
+	isAdmin,
+	isAdminOrOwner,
+	isImmuneToModeration,
+	isOwner,
+} from "../utils/roles";
 import { formatUserIdDisplay, resolveUserId } from "../utils/userResolver";
 import { addPattern, type SpamReactField } from "./spamReacts";
 
@@ -156,7 +161,7 @@ async function finishMenu(
  * `adminOrHigher` middleware used by the originating commands.
  */
 function verifyAdminRole(userId: number): boolean {
-	return isAdmin(userId) || isOwner(userId);
+	return isAdminOrOwner(userId);
 }
 
 /** Verify user still has owner role (owner-only interactive flows). */
@@ -213,7 +218,7 @@ export function registerCallbackHandlers(bot: Telegraf<Context>): void {
 		);
 	});
 
-	bot.on("callback_query", async (ctx) => {
+	bot.on("callback_query", async (ctx, next) => {
 		const callbackQuery = ctx.callbackQuery as CallbackQuery.DataQuery;
 		const data = callbackQuery.data;
 		const userId = ctx.from?.id;
@@ -263,6 +268,7 @@ export function registerCallbackHandlers(bot: Telegraf<Context>): void {
 				}
 			}
 			await ctx.answerCbQuery().catch(() => {});
+			return next();
 		} catch (error) {
 			logger.error("Error handling callback query", { userId, data, error });
 			await ctx.answerCbQuery().catch(() => {});
@@ -278,6 +284,13 @@ async function handleRestrictionCallback(
 	data: string,
 	userId: number,
 ): Promise<void> {
+	if (!verifyAdminRole(userId)) {
+		await ctx.editMessageText("You need admin permissions for that action.", {
+			reply_markup: noKeyboard,
+		});
+		return;
+	}
+
 	const restrictionType = data.replace("restrict_", "");
 
 	// Store the restriction type in session
@@ -618,6 +631,13 @@ async function handleGlobalActionCallback(
 	data: string,
 	userId: number,
 ): Promise<void> {
+	if (!verifyAdminRole(userId)) {
+		await ctx.editMessageText("You need admin permissions for that action.", {
+			reply_markup: noKeyboard,
+		});
+		return;
+	}
+
 	const actionType = data.replace("action_", "");
 
 	setSession(userId, "add_global_action", 1, withMenuRef(ctx, { actionType }));
@@ -652,7 +672,7 @@ async function handleRoleCallback(
 	}
 	if (
 		(roleAction === "elevated" || roleAction === "revoke") &&
-		!(isAdmin(userId) || isOwner(userId))
+		!isAdminOrOwner(userId)
 	) {
 		await ctx.editMessageText("You need admin permissions for that action.", {
 			reply_markup: noKeyboard,
@@ -698,7 +718,7 @@ async function handleListCallback(
 	data: string,
 	userId: number,
 ): Promise<void> {
-	if (!(isAdmin(userId) || isOwner(userId))) {
+	if (!isAdminOrOwner(userId)) {
 		await ctx.editMessageText("You need admin permissions for that action.", {
 			reply_markup: noKeyboard,
 		});
@@ -780,7 +800,7 @@ const MENU_ITEMS: ReadonlyArray<{
 }> = [
 	{ text: "Wallet", callback: "menu_wallet", minimum: "pleb" },
 	{ text: "Shared Accounts", callback: "menu_shared", minimum: "pleb" },
-	{ text: "Moderation", callback: "menu_moderation", minimum: "elevated" },
+	{ text: "Moderation", callback: "menu_moderation", minimum: "admin" },
 	{ text: "Lists", callback: "menu_lists", minimum: "admin" },
 	{ text: "Roles", callback: "menu_roles", minimum: "admin" },
 	{ text: "Statistics", callback: "menu_stats", minimum: "owner" },
@@ -819,7 +839,12 @@ function buildMenuContent(role: HelpRole): Record<string, FmtString> {
 			menuAtLeast(role, "elevated")
 				? `
 
-/createshared - Create new shared account
+/createshared - Create new shared account`
+				: ""
+		}${
+			menuAtLeast(role, "admin")
+				? `
+
 /listshared - List all shared accounts`
 				: ""
 		}`,
@@ -828,30 +853,31 @@ function buildMenuContent(role: HelpRole): Record<string, FmtString> {
 Use /help in a DM for the role-filtered, comprehensive command reference.`,
 	};
 
-	if (menuAtLeast(role, "elevated")) {
+	if (menuAtLeast(role, "admin")) {
 		content.moderation = fmt`${bold("Moderation Commands")}
 
-/jailstats - View active jails and user jail status
-/listrestrictions - View a user's active restrictions
-/removerestriction - Remove a restriction
-/clearrestrictions - Clear all restrictions${
-			menuAtLeast(role, "admin")
-				? `
-
+/viewmutes (or /mutes) - View active mutes and jails (buttons to unmute)
+/unmute - Clear every mute and jail kind for a user
 /jail - Jail user
 /unjail - Release user
+/jailstats - View active jails and user jail status
 /warn - Issue warning
-/addrestriction - Add restriction`
-				: ""
-		}`;
+/addrestriction - Add restriction
+/listrestrictions - View a user's restrictions (buttons to remove)
+/removerestriction - Remove a restriction
+/clearrestrictions - Clear all restrictions`;
 	}
 
 	if (menuAtLeast(role, "admin")) {
 		content.lists = fmt`${bold("List Management")}
 
-/viewwhitelist - View whitelist
+/viewwhitelist - View whitelist (buttons to remove)
 /addwhitelist - Add to whitelist
-/removewhitelist - Remove from whitelist`;
+/removewhitelist - Remove from whitelist
+
+/viewactions - View global restrictions (buttons to remove)
+/addaction - Add a global restriction
+/removeaction - Remove a global restriction`;
 		content.roles = fmt`${bold("Role Management")}
 
 /elevate - Elevate user
@@ -1649,9 +1675,10 @@ async function processGlobalActionSession(
 	const action = cleanText === "apply" ? undefined : text.trim();
 
 	execute(
-		`INSERT INTO global_restrictions (restriction, restricted_action) VALUES (?, ?)
-		 ON CONFLICT(restriction, restricted_action) DO NOTHING`,
-		[actionType, action || ""],
+		`INSERT INTO global_restrictions (restriction, restricted_action, created_by) VALUES (?, ?, ?)
+		 ON CONFLICT(restriction, restricted_action) DO UPDATE SET
+		 created_by = excluded.created_by, created_at = strftime('%s', 'now')`,
+		[actionType, action || "", userId],
 	);
 
 	const actionDesc = action ? ` with action '${action}'` : "";
@@ -1690,7 +1717,7 @@ async function processRoleSession(
 	const allowed =
 		session.action === "role_admin"
 			? isOwner(adminId)
-			: isAdmin(adminId) || isOwner(adminId);
+			: isAdminOrOwner(adminId);
 	if (!allowed) {
 		await finishMenu(
 			ctx,
@@ -1711,6 +1738,39 @@ async function processRoleSession(
 
 	const targetUser = getUserById(targetId);
 	const username = targetUser?.username || `user_${targetId}`;
+
+	// Preserve the hierarchy: elevate/revoke flows must not demote an
+	// admin/owner, and admins may only revoke elevated users.
+	if (
+		session.action === "role_elevated" &&
+		(targetUser?.role === "admin" || targetUser?.role === "owner")
+	) {
+		await finishMenu(
+			ctx,
+			session,
+			"Cannot demote an admin or owner with Elevate. Use Revoke instead.",
+		);
+		clearSession(adminId);
+		return true;
+	}
+	if (
+		session.action === "role_revoke" &&
+		!isOwner(adminId) &&
+		(targetUser?.role === "admin" || targetUser?.role === "owner")
+	) {
+		await finishMenu(
+			ctx,
+			session,
+			"You can only revoke elevated users. Contact an owner to revoke admin or owner privileges.",
+		);
+		clearSession(adminId);
+		return true;
+	}
+	if (session.action === "role_admin" && targetUser?.role === "owner") {
+		await finishMenu(ctx, session, "Owners cannot be demoted via Make Admin.");
+		clearSession(adminId);
+		return true;
+	}
 
 	let role: "owner" | "admin" | "elevated" | "pleb";
 	let message: string;
@@ -1759,7 +1819,7 @@ async function processListSession(
 	const adminId = ctx.from?.id;
 	if (!adminId) return false;
 
-	if (!(isAdmin(adminId) || isOwner(adminId))) {
+	if (!isAdminOrOwner(adminId)) {
 		await finishMenu(
 			ctx,
 			session,

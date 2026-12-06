@@ -6,11 +6,48 @@
  */
 
 import type { Context, Telegraf } from "telegraf";
+import type { InlineKeyboardMarkup } from "telegraf/types";
 import { execute, query } from "../database";
 import { adminOrHigher } from "../middleware";
-import type { User } from "../types";
 import { StructuredLogger } from "../utils/logger";
+import { isAdminOrOwner } from "../utils/roles";
 import { resolveTargetUser } from "../utils/userResolver";
+
+interface WhitelistRow {
+	id: number;
+	username: string | null;
+}
+
+function fetchWhitelist(): WhitelistRow[] {
+	return query<WhitelistRow>(
+		"SELECT id, username FROM users WHERE whitelist = 1 ORDER BY username COLLATE NOCASE",
+	);
+}
+
+function formatWhitelist(users: WhitelistRow[]): string {
+	return users
+		.map((user) => `ID: ${user.id}, Username: ${user.username || "unknown"}`)
+		.join("\n");
+}
+
+function buildWhitelistKeyboard(
+	users: WhitelistRow[],
+	canRemove: boolean,
+): InlineKeyboardMarkup {
+	if (!canRemove) return { inline_keyboard: [] };
+	return {
+		inline_keyboard: users.map((user) => [
+			{
+				text: `Remove ${user.username ? `@${user.username}` : user.id}`,
+				callback_data: `rmwhite_${user.id}`,
+			},
+		]),
+	};
+}
+
+function canRemove(userId: number | undefined): boolean {
+	return Boolean(userId && isAdminOrOwner(userId));
+}
 
 /**
  * Registers all whitelist command handlers with the bot.
@@ -32,9 +69,10 @@ import { resolveTargetUser } from "../utils/userResolver";
 export const registerBlacklistHandlers = (bot: Telegraf<Context>) => {
 	/**
 	 * Command handler for /viewwhitelist.
-	 * Displays all users currently on the whitelist.
+	 * Displays all users currently on the whitelist. Admins get a Remove button
+	 * per entry so the list is manageable without knowing the command syntax.
 	 *
-	 * Permission: All users can view
+	 * Permission: All users can view; admin or higher can remove
 	 *
 	 * @param ctx - Telegraf context
 	 *
@@ -43,17 +81,15 @@ export const registerBlacklistHandlers = (bot: Telegraf<Context>) => {
 	 */
 	bot.command("viewwhitelist", async (ctx) => {
 		try {
-			const whitelist = query<User>(
-				"SELECT id, username FROM users WHERE whitelist = 1",
-			);
+			const whitelist = fetchWhitelist();
 			if (whitelist.length === 0) {
 				return ctx.reply("The whitelist is empty.");
 			}
 
-			const message = whitelist
-				.map((user) => `ID: ${user.id}, Username: ${user.username}`)
-				.join("\n");
-			await ctx.reply(`Whitelisted Users:\n${message}`);
+			const admin = canRemove(ctx.from?.id);
+			await ctx.reply(`Whitelisted Users:\n${formatWhitelist(whitelist)}`, {
+				reply_markup: buildWhitelistKeyboard(whitelist, admin),
+			});
 		} catch (error) {
 			StructuredLogger.logError(error as Error, {
 				userId: ctx.from?.id,
@@ -145,5 +181,33 @@ export const registerBlacklistHandlers = (bot: Telegraf<Context>) => {
 			});
 			await ctx.reply("An error occurred while processing the request.");
 		}
+	});
+
+	bot.action(/^rmwhite_(\d+)$/, async (ctx) => {
+		const adminId = ctx.from?.id;
+		if (!canRemove(adminId)) {
+			return ctx.answerCbQuery("Admin permissions required.");
+		}
+
+		const targetId = Number(ctx.match[1]);
+		execute("UPDATE users SET whitelist = 0 WHERE id = ?", [targetId]);
+		StructuredLogger.logSecurityEvent("User removed from whitelist", {
+			adminId,
+			userId: targetId,
+			operation: "remove_whitelist",
+			source: "button",
+		});
+
+		const whitelist = fetchWhitelist();
+		const text =
+			whitelist.length > 0
+				? `Whitelisted Users:\n${formatWhitelist(whitelist)}`
+				: "The whitelist is now empty.";
+		await ctx
+			.editMessageText(text, {
+				reply_markup: buildWhitelistKeyboard(whitelist, true),
+			})
+			.catch(() => ctx.reply(text));
+		await ctx.answerCbQuery("Removed from whitelist.");
 	});
 };

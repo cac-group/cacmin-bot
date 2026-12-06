@@ -236,6 +236,40 @@ export async function releaseMute(
 	return true;
 }
 
+/** A user-facing summary of every active mute, one row per user. */
+export interface ActiveMuteSummary {
+	userId: number;
+	username: string | null;
+	userMutedUntil: number | null;
+	kinds: string | null;
+	muteUntil: number;
+}
+
+/** List every user with an active mute or jail deadline. */
+export function listActiveMutes(
+	now = Math.floor(Date.now() / 1000),
+): ActiveMuteSummary[] {
+	return query<ActiveMuteSummary>(
+		`SELECT u.id AS userId, u.username,
+		        u.muted_until AS userMutedUntil,
+		        (SELECT GROUP_CONCAT(m.kind, ', ')
+		           FROM user_rate_limit_mutes m
+		          WHERE m.user_id = u.id AND m.muted_until > ?) AS kinds,
+		        (SELECT MAX(m.muted_until)
+		           FROM user_rate_limit_mutes m
+		          WHERE m.user_id = u.id) AS muteUntil
+		   FROM users u
+		  WHERE (u.muted_until IS NOT NULL AND u.muted_until > ?)
+		     OR EXISTS (SELECT 1 FROM user_rate_limit_mutes m
+		                 WHERE m.user_id = u.id AND m.muted_until > ?)
+		  ORDER BY COALESCE(u.username, CAST(u.id AS TEXT)) COLLATE NOCASE`,
+		[now, now, now],
+	).map((row) => ({
+		...row,
+		muteUntil: Math.max(row.muteUntil || 0, row.userMutedUntil || 0),
+	}));
+}
+
 /**
  * Full release for manual unjail and bail payment: apply the stored binding (or
  * standard member rights when none was captured) and clear every binding.

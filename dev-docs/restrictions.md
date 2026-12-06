@@ -38,15 +38,25 @@ Per-user bans add a `no_specific_gif` user restriction; `-g` inserts a
 
 Global restrictions are idempotent: migration 006 normalizes
 `restricted_action` (NULL → ''), collapses duplicates, and adds a unique index
-on `(restriction, restricted_action)`, so every global-restriction write uses
-`ON CONFLICT(restriction, restricted_action) DO NOTHING`. Re-banning the same
-GIF globally never stacks rows.
+on `(restriction, restricted_action)`, so every global-restriction write upserts
+and refreshes `created_by`/`created_at` when the same action is re-added.
+Re-banning the same GIF globally never stacks rows.
+
+Migration 019 adds `global_restrictions.created_by`. `/viewactions` renders the
+friendly `restrictionLabel()`, the stored action, the creation time, and the
+admin (username and id); pre-019 rows show "unknown (added before audit)".
+Admins get one Remove button per row. `/removeaction <type> [action]` deletes a
+single action when `[action]` is supplied; `/removeaction <type>` keeps the
+historical remove-all-of-type behavior, and `/removeaction` with no arguments
+shows the same button list.
 
 User restrictions are idempotent too: migration 007 adds a unique index on
 `(user_id, restriction, restricted_action)` (deduping existing rows, keeping the
 most recent). `addUserRestriction` upserts, so re-adding the same restriction
 updates its severity/expiry/config instead of appending. Distinct actions of the
 same type (e.g. two different `regex_block` patterns) remain separate rows.
+`/listrestrictions` shows one Remove button per row; the command itself is
+admin-only.
 
 ## Upsert policy
 

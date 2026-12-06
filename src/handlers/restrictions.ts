@@ -7,9 +7,10 @@
  */
 
 import type { Context, Telegraf } from "telegraf";
-import { bold, code, fmt } from "telegraf/format";
-import { execute } from "../database";
-import { adminOrHigher, elevatedOrHigher } from "../middleware";
+import { bold, code, type FmtString, fmt } from "telegraf/format";
+import type { InlineKeyboardMarkup } from "telegraf/types";
+import { execute, get } from "../database";
+import { adminOrHigher } from "../middleware";
 import {
 	addUserRestriction,
 	ensureUserExists,
@@ -18,11 +19,12 @@ import {
 	removeUserRestriction,
 	userExists,
 } from "../services/userService";
+import type { UserRestriction } from "../types";
 import { restrictionTypeKeyboard } from "../utils/keyboards";
 import { StructuredLogger } from "../utils/logger";
 import { normalizeRandomDeleteChance } from "../utils/randomDelete";
 import { restrictionLabel } from "../utils/restrictionLabels";
-import { isImmuneToModeration } from "../utils/roles";
+import { isAdminOrOwner, isImmuneToModeration } from "../utils/roles";
 import {
 	formatUserIdDisplay,
 	getRemainingArgs,
@@ -30,9 +32,46 @@ import {
 	resolveUserId,
 } from "../utils/userResolver";
 
+function buildRestrictionKeyboard(
+	restrictions: UserRestriction[],
+): InlineKeyboardMarkup {
+	return {
+		inline_keyboard: restrictions.map((restriction) => [
+			{
+				text: `Remove #${restriction.id} ${restrictionLabel(restriction.restriction)}`,
+				callback_data: `rmrestr_${restriction.id}`,
+			},
+		]),
+	};
+}
+
+function formatRestrictionList(
+	userId: number,
+	username: string | undefined,
+	restrictions: UserRestriction[],
+): FmtString {
+	const message = restrictions
+		.map((r) => {
+			const expiresText = r.restrictedUntil
+				? new Date(r.restrictedUntil * 1000).toLocaleString()
+				: "Never (Permanent)";
+			const daysCount = Math.round((r.autoJailDuration || 2880) / 1440);
+			return `Type: ${restrictionLabel(r.restriction)}
+Action: ${r.restrictedAction || "N/A"}
+Severity: ${r.severity || "delete"}
+Threshold: ${r.violationThreshold || 5} violations in 60 min
+Auto-jail: ${r.autoJailDuration || 2880} min (${daysCount} days)
+Expires: ${expiresText}`;
+		})
+		.join("\n\n━━━━━━━━━━━━━━\n\n");
+	return fmt`${bold(`Restrictions for @${username || userId} (${userId}):`)}
+
+${message}`;
+}
+
 /**
  * Registers all restriction management command handlers with the bot.
- * Provides commands for admins and elevated users to manage user-specific restrictions.
+ * Provides commands for admins to manage user-specific restrictions.
  *
  * Commands registered:
  * - /addrestriction - Add a restriction to a user
@@ -260,7 +299,7 @@ Auto-jail after ${threshold} violations in 60 minutes (${jailDuration} min jail,
 	 * Command handler for /removerestriction and /clearrestrictions.
 	 * Removes a specific restriction from a user, or clears them all.
 	 *
-	 * Permission: Elevated or higher
+	 * Permission: Admin or higher
 	 *
 	 * @param ctx - Telegraf context
 	 *
@@ -341,14 +380,15 @@ Auto-jail after ${threshold} violations in 60 minutes (${jailDuration} min jail,
 		}
 	};
 
-	bot.command("removerestriction", elevatedOrHigher, handleRestrictionRemoval);
-	bot.command("clearrestrictions", elevatedOrHigher, handleRestrictionRemoval);
+	bot.command("removerestriction", adminOrHigher, handleRestrictionRemoval);
+	bot.command("clearrestrictions", adminOrHigher, handleRestrictionRemoval);
 
 	/**
 	 * Command handler for /listrestrictions.
-	 * Lists all active restrictions for a specific user.
+	 * Lists all active restrictions for a specific user. Every row has a Remove
+	 * button so an admin can clear a restriction without retyping the command.
 	 *
-	 * Permission: Elevated or higher
+	 * Permission: Admin or higher
 	 *
 	 * @param ctx - Telegraf context
 	 *
@@ -356,7 +396,7 @@ Auto-jail after ${threshold} violations in 60 minutes (${jailDuration} min jail,
 	 * Usage: /listrestrictions <@username|userId>
 	 * Example: /listrestrictions @alice
 	 */
-	bot.command("listrestrictions", elevatedOrHigher, async (ctx) => {
+	bot.command("listrestrictions", adminOrHigher, async (ctx) => {
 		const adminId = ctx.from?.id;
 		const args = ctx.message?.text.split(" ").slice(1) || [];
 
@@ -375,24 +415,9 @@ Auto-jail after ${threshold} violations in 60 minutes (${jailDuration} min jail,
 				);
 			}
 
-			const message = restrictions
-				.map((r) => {
-					const expiresText = r.restrictedUntil
-						? new Date(r.restrictedUntil * 1000).toLocaleString()
-						: "Never (Permanent)";
-					const daysCount = Math.round((r.autoJailDuration || 2880) / 1440);
-					return fmt`${bold("Type:")} ${restrictionLabel(r.restriction)}
-${bold("Action:")} ${r.restrictedAction || "N/A"}
-${bold("Severity:")} ${r.severity || "delete"}
-${bold("Threshold:")} ${r.violationThreshold || 5} violations in 60 min
-${bold("Auto-jail:")} ${r.autoJailDuration || 2880} min (${daysCount} days)
-${bold("Expires:")} ${expiresText}`.text;
-				})
-				.join("\n\n━━━━━━━━━━━━━━\n\n");
 			await ctx.reply(
-				fmt`${bold(`Restrictions for @${target.username} (${target.userId}):`)}
-
-${message}`,
+				formatRestrictionList(target.userId, target.username, restrictions),
+				{ reply_markup: buildRestrictionKeyboard(restrictions) },
 			);
 
 			StructuredLogger.logUserAction("Restrictions queried", {
@@ -409,6 +434,53 @@ ${message}`,
 			});
 			await ctx.reply("An error occurred while fetching restrictions.");
 		}
+	});
+
+	bot.action(/^rmrestr_(\d+)$/, async (ctx) => {
+		const adminId = ctx.from?.id;
+		if (!adminId || !isAdminOrOwner(adminId)) {
+			return ctx.answerCbQuery("Admin permissions required.");
+		}
+		const id = Number(ctx.match[1]);
+		const existing = get<UserRestriction>(
+			`SELECT id, user_id AS userId, restriction, restricted_action AS restrictedAction
+			 FROM user_restrictions WHERE id = ?`,
+			[id],
+		);
+		if (!existing) {
+			return ctx.answerCbQuery("That restriction no longer exists.");
+		}
+
+		execute("DELETE FROM user_restrictions WHERE id = ?", [id]);
+		StructuredLogger.logSecurityEvent("Restriction removed from user", {
+			adminId,
+			userId: existing.userId,
+			operation: "remove_restriction",
+			restriction: existing.restriction,
+			source: "button",
+		});
+
+		const restrictions = getUserRestrictions(existing.userId);
+		const user = get<{ username: string | null }>(
+			"SELECT username FROM users WHERE id = ?",
+			[existing.userId],
+		);
+		const text =
+			restrictions.length > 0
+				? formatRestrictionList(
+						existing.userId,
+						user?.username || undefined,
+						restrictions,
+					)
+				: `Restriction removed. No restrictions remain for @${user?.username || existing.userId}.`;
+		const keyboard =
+			restrictions.length > 0
+				? buildRestrictionKeyboard(restrictions)
+				: { inline_keyboard: [] };
+		await ctx
+			.editMessageText(text, { reply_markup: keyboard })
+			.catch(() => ctx.reply(text));
+		await ctx.answerCbQuery("Restriction removed.");
 	});
 
 	/**
@@ -475,9 +547,10 @@ Get a GIF id by replying to it with ${code("/getgifid")}.`,
 
 		if (isGlobal) {
 			execute(
-				`INSERT INTO global_restrictions (restriction, restricted_action) VALUES (?, ?)
-				 ON CONFLICT(restriction, restricted_action) DO NOTHING`,
-				["no_specific_gif", gifId],
+				`INSERT INTO global_restrictions (restriction, restricted_action, created_by) VALUES (?, ?, ?)
+				 ON CONFLICT(restriction, restricted_action) DO UPDATE SET
+				 created_by = excluded.created_by, created_at = strftime('%s', 'now')`,
+				["no_specific_gif", gifId, adminId ?? null],
 			);
 			StructuredLogger.logSecurityEvent("GIF banned globally", {
 				adminId,

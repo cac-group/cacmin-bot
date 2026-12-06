@@ -30,7 +30,7 @@ import { getTokens, JUNO_DENOM, resolveToken } from "../tokens";
 import { autoDeleteInGroup } from "../utils/autoDelete";
 import { StructuredLogger } from "../utils/logger";
 import { AmountPrecision } from "../utils/precision";
-import { checkIsElevated } from "../utils/roles";
+import { isOwner } from "../utils/roles";
 import { normalizeTxHash } from "../utils/txHash";
 import { resolveUserId } from "../utils/userResolver";
 
@@ -600,7 +600,7 @@ ${txLines.join("\n\n")}`);
  * Displays comprehensive system wallet statistics including balances,
  * ledger statistics, and reconciliation status.
  *
- * Permission: Elevated users only (admin/owner)
+ * Permission: Owner only
  *
  * @param ctx - Telegraf context
  *
@@ -611,11 +611,9 @@ export async function handleWalletStats(ctx: Context): Promise<void> {
 	try {
 		const userId = ctx.from?.id;
 
-		// Check if user is elevated
-		if (!userId || !checkIsElevated(userId)) {
-			const msg = await ctx.reply(
-				" This command requires elevated permissions.",
-			);
+		// Defense in depth: registration is ownerOnly, but keep the guard exact.
+		if (!userId || !isOwner(userId)) {
+			const msg = await ctx.reply(" This command requires owner permissions.");
 			autoDeleteInGroup(ctx, msg.message_id);
 			return;
 		}

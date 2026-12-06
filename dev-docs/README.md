@@ -30,6 +30,8 @@ that has no home beside the code.
   guarantees, and the remaining display-name-keyed surfaces.
 - [interactive-menus.md](interactive-menus.md) — the one-message rule, callback
   answering, entry points, permission model, and removed dead menu code.
+- [access-control.md](access-control.md) — role matrix, elevated's no-admin
+  policy, and the state/action UI coverage table.
 - [chat-explorer-integration.md](chat-explorer-integration.md) — the co-dependency
   with `telegram-chat-explorer`: config contract, the tables this bot writes, the
   embedding hand-off, and the cross-repo change protocol.
@@ -57,3 +59,5 @@ that has no home beside the code.
   client; REST/RPC paths removed.
 - [logs/2026-11-01.md](logs/2026-11-01.md) — v5.0.0 release, production
   deployment, and the OSMO gas prerequisite for CAC withdrawals.
+- [logs/2026-11-14.md](logs/2026-11-14.md) — global-action provenance and
+  management UI, elevated role audit, active-mute unmute path.

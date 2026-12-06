@@ -8,7 +8,7 @@ Cosmos Airdrops Chat administration bot built with [Telegraf](https://telegraf.j
 - **Four-tier role hierarchy**: `owner` > `admin` > `elevated` > `pleb`
 - **Owner**: Full control including wallet/treasury access, role promotions, bot configuration
 - **Admin**: Moderation powers (jail, restrictions) but NO access to funds, treasury, or config
-- **Elevated**: Basic user with wallet access, can view lists and statistics
+- **Elevated**: Trusted user; can create shared accounts, but has no moderation, list, role, or statistics commands
 - **Pleb**: Default role for all users
 
 ### Unified Wallet System
@@ -31,7 +31,7 @@ Cosmos Airdrops Chat administration bot built with [Telegraf](https://telegraf.j
 
 ### Content Moderation
 - **User Restrictions**: Block specific users from stickers, URLs, media, regex patterns, or chance-based random deletes
-- **Global Restrictions**: Apply content rules to all non-elevated users
+- **Global Restrictions**: Apply content rules to all non-exempt users (whitelist, owners, and admins skip automation)
 - **Jail System**: Temporary mutes with configurable duration and bail payments
 - **Safe Regex**: Timeout-protected pattern matching prevents ReDoS attacks
 - See [REGEX_PATTERNS.md](REGEX_PATTERNS.md) for pattern examples
@@ -224,7 +224,7 @@ Use `/help` in a DM with the bot for the interactive, role-based reference. The 
 
 ### Shared Accounts
 - `/createshared <name> <display_name> [description]` - Create a shared account; quote multi-word display names or descriptions (`elevated+`)
-- `/listshared` - List all shared accounts (`elevated+`)
+- `/listshared` - List all shared accounts (`admin+`)
 - `/myshared` - List the shared accounts you can access
 - `/sharedbalance <account>` - View a shared account balance
 - `/sharedinfo <account>` - View account metadata and member permissions
@@ -240,14 +240,14 @@ Use `/help` in a DM with the bot for the interactive, role-based reference. The 
 - `/mystatus` - View your role, warnings, jail status and bail, activity stats, and unpaid fines
 - `/jails` - View currently jailed users
 - `/violations` - View your violation history
-- `/viewwhitelist` - View whitelisted users
-- `/viewactions` - View active global restrictions
+- `/viewwhitelist` - View whitelisted users (admins get a Remove button per entry)
+- `/viewactions` - View active global restrictions with creator and time (admins get a Remove button per entry)
 - `/ratelimit [user]` - View your 15-minute, 1-hour, and 24-hour character usage, including rollover capacity (admins may pass a user to view another user's usage)
 - `/ratelimits` - Explain rate-limit windows, rollover, enforcement, and paid resets
 - `/ratelimitreset [user] <15m|1h|24h>` - Purchase a JUNO reset for one usage window
 - `/verifyratelimitreset <txhash>` - Verify a purchased rate-limit reset
-- `/listadmins` - View all elevated, admin, and owner users (`elevated+`)
-- `/jailstats [@user|userId]` - View active jail info or a specific user's jail history (`elevated+`)
+- `/listadmins` - View all elevated, admin, and owner users (`admin+`)
+- `/jailstats [@user|userId]` - View active jail info or a specific user's jail history (`admin+`)
 
 ### Message Rate Limits
 Rate limits are opt-in per-user moderation controls. Configure a user's 15-minute base
@@ -292,20 +292,22 @@ the selected window.
 - `/verifypayment <txhash>` - Legacy alias for `/verifybail`
 
 ### Moderation and Restrictions
+- `/viewmutes` or `/mutes` - List every active mute and jail, with a one-click Unmute button per user (`admin+`)
+- `/unmute <@username|userId>` - Clear every mute kind (rate limit, flood, jail, cooldown, restriction, reaction spam, duel) and restore permissions (`admin+`)
 - `/jail <@username|userId> <minutes> ["reason"]` or `/silence <@username|userId> <minutes> ["reason"]` - Jail a user for a fixed duration, optionally recording a quoted reason (`admin+`)
 - `/unjail <@username|userId>` or `/unsilence <@username|userId>` - Release a jailed user (`admin+`)
 - `/warn <@username|userId> <reason>` - Issue a warning and violation (`admin+`)
 - `/addrestriction <@username|userId> <type> [action] [until] [severity] [threshold] [jailDuration]` - Add a user restriction (`admin+`)
-- `/listrestrictions <@username|userId>` - View a user's restrictions (`elevated+`)
-- `/removerestriction <@username|userId> [type]` - Remove one restriction, or omit `[type]` to remove them all (`elevated+`)
-- `/clearrestrictions <@username|userId>` - Remove all restrictions from a user (`elevated+`)
+- `/listrestrictions <@username|userId>` - View a user's restrictions with a Remove button per row (`admin+`)
+- `/removerestriction <@username|userId> [type]` - Remove one restriction, or omit `[type]` to remove them all (`admin+`)
+- `/clearrestrictions <@username|userId>` - Remove all restrictions from a user (`admin+`)
 - `/bangif [@username|userId] [gif_id] [-g]` - Ban a GIF: reply to it, or name a user and id; add `-g` for a global ban (`admin+`)
 - `/getgifid` - Reply to a GIF to get its `file_unique_id` (`admin+`)
 - `/regexhelp` - Show regex restriction examples (`admin+`)
 - `/addaction <restriction> [restrictedAction]` - Add a global restriction (`admin+`)
-- `/removeaction <restriction>` - Remove a global restriction (`admin+`)
+- `/removeaction [restriction] [action]` - Remove a global restriction; without arguments it shows a Remove button per stored action (`admin+`)
 - `/setratelimit <user> <15m_chars>` - Configure a user's base character limit; 1-hour is 2x and 24-hour is 4x the hourly limit. One period of unused capacity rolls over without compounding (`admin+`)
-- `/listratelimits` - List every user with an active rate limit and how much of each window remains (`admin+`)
+- `/listratelimits` - List every user with an active rate limit and how much of each window remains, with Reset/Clear buttons (`admin+`)
 - `/clearratelimit <user>` - Remove a user's character rate limit (`admin+`)
 - `/resetratelimit <user>` - Clear a user's accumulated rate-limit usage and any active rate-limit mute without changing their configured limits (`admin+`)
 - `/addwhitelist <@username|userId>` and `/removewhitelist <@username|userId>` - Manage whitelist entries (`admin+`)

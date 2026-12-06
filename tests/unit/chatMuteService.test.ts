@@ -2,6 +2,7 @@ import type { Telegram } from "telegraf";
 import { describe, expect, it } from "vitest";
 import { execute, query } from "../../src/database";
 import {
+	listActiveMutes,
 	muteMember,
 	releaseMember,
 	releaseMute,
@@ -112,6 +113,38 @@ describe("chatMuteService", () => {
 				userId,
 			]),
 		).toEqual([{ kind: "jail" }]);
+	});
+
+	it("lists every active mute kind and legacy jails", async () => {
+		const userId = 88010;
+		const legacyUserId = 88011;
+		seedUser(userId, "listed_target");
+		seedUser(legacyUserId, "legacy_target");
+		const { telegram } = telegramDouble();
+		const now = Math.floor(Date.now() / 1000);
+		await muteMember({ telegram, chatId: -1001, userId }, "rate_limit", now + 60);
+		await muteMember({ telegram, chatId: -1001, userId }, "jail", now + 3600);
+		execute("UPDATE users SET muted_until = ? WHERE id = ?", [
+			now + 3600,
+			legacyUserId,
+		]);
+
+		const rows = listActiveMutes();
+		const muted = rows.find((row) => row.userId === userId);
+		const legacy = rows.find((row) => row.userId === legacyUserId);
+		expect(muted?.kinds).toContain("rate_limit");
+		expect(muted?.kinds).toContain("jail");
+		expect(legacy?.kinds).toBeNull();
+		expect(legacy?.muteUntil).toBe(now + 3600);
+
+		execute("DELETE FROM user_rate_limit_mutes WHERE user_id IN (?, ?)", [
+			userId,
+			legacyUserId,
+		]);
+		execute("UPDATE users SET muted_until = NULL WHERE id IN (?, ?)", [
+			userId,
+			legacyUserId,
+		]);
 	});
 
 	it("restores standard rights when a jail is applied while the member is already restricted", async () => {

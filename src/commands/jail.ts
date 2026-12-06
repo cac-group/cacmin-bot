@@ -10,9 +10,9 @@ import type { Context, Telegraf } from "telegraf";
 import { bold, code, fmt } from "telegraf/format";
 import { config } from "../config";
 import { get } from "../database";
-import { adminOrHigher, elevatedOrHigher } from "../middleware/index";
+import { adminOrHigher } from "../middleware/index";
 import { ChatIndexerService } from "../services/chatIndexerService";
-import { releaseMember } from "../services/chatMuteService";
+import { listActiveMutes, releaseMember } from "../services/chatMuteService";
 import { JailService } from "../services/jailService";
 import { JunoGrpcService } from "../services/junoGrpcService";
 import { JunoService } from "../services/junoService";
@@ -24,6 +24,7 @@ import { formatActiveTime } from "../utils/activeTime";
 import { autoDeleteInGroup } from "../utils/autoDelete";
 import { logger, StructuredLogger } from "../utils/logger";
 import { AmountPrecision } from "../utils/precision";
+import { isAdmin, isOwner } from "../utils/roles";
 import {
 	formatUserIdDisplay,
 	resolveTargetUser,
@@ -205,7 +206,7 @@ Transaction: ${code(txHash)}`,
  * Registers all jail-related commands with the bot.
  *
  * Commands registered:
- * - /jailstats - View global jail statistics (elevated users only)
+ * - /jailstats - View global jail statistics (admin users only)
  * - /mystatus - Check your own jail status and fines
  * - /jails - List all active jails
  * - /paybail - Pay your own or another user's bail
@@ -254,7 +255,7 @@ The bot confirms the transaction succeeded, the amount matches, the payment went
 	 * Command: /jailstats
 	 * View comprehensive jail system statistics or specific user jail info.
 	 *
-	 * Permission: Elevated users or higher (enforced by elevatedOrHigher middleware)
+	 * Permission: Admin or owner (enforced by adminOrHigher middleware)
 	 * Syntax: /jailstats [@username|userId]
 	 *
 	 * Displays:
@@ -280,7 +281,7 @@ The bot confirms the transaction succeeded, the amount matches, the payment went
 	 *      Bail Amount: 10.50 JUNO
 	 *      ...
 	 */
-	bot.command("jailstats", elevatedOrHigher, async (ctx) => {
+	bot.command("jailstats", adminOrHigher, async (ctx) => {
 		const requesterId = ctx.from?.id;
 		if (!requesterId) return;
 
@@ -381,7 +382,23 @@ The bot confirms the transaction succeeded, the amount matches, the payment went
 				parts.push(`Bails Paid: ${totalBailsPaid}\n`);
 				parts.push(`Total Bail Spent: ${totalBailSpent.toFixed(2)} JUNO\n`);
 
-				const msg = await ctx.reply(fmt(parts));
+				const hasActiveMute = listActiveMutes().some(
+					(mute) => mute.userId === targetUserId,
+				);
+				const msg = await ctx.reply(fmt(parts), {
+					reply_markup: hasActiveMute
+						? {
+								inline_keyboard: [
+									[
+										{
+											text: `Release ${user.username ? `@${user.username}` : targetUserId}`,
+											callback_data: `unmute_${targetUserId}`,
+										},
+									],
+								],
+							}
+						: undefined,
+				});
 				autoDeleteInGroup(ctx, msg.message_id);
 				return;
 			} catch (error) {
@@ -463,7 +480,19 @@ The bot confirms the transaction succeeded, the amount matches, the payment went
 		parts.push(`Auto-Releases: ${totalAutoReleases}\n`);
 		parts.push(`Manual Releases: ${totalManualReleases}\n`);
 
-		const msg = await ctx.reply(fmt(parts));
+		const msg = await ctx.reply(fmt(parts), {
+			reply_markup:
+				activeJails.length > 0
+					? {
+							inline_keyboard: activeJails.map((jail) => [
+								{
+									text: `Release ${jail.username ? `@${jail.username}` : jail.id}`,
+									callback_data: `unmute_${jail.id}`,
+								},
+							]),
+						}
+					: undefined,
+		});
 		autoDeleteInGroup(ctx, msg.message_id);
 	});
 
@@ -610,7 +639,20 @@ The bot confirms the transaction succeeded, the amount matches, the payment went
 			parts.push(`   Pay: /paybail ${jail.id}\n\n`);
 		}
 
-		const msg = await ctx.reply(fmt(parts));
+		const msg = await ctx.reply(fmt(parts), {
+			reply_markup: (() => {
+				const userId = ctx.from?.id;
+				if (!userId || !(isAdmin(userId) || isOwner(userId))) return undefined;
+				return {
+					inline_keyboard: activeJails.map((jail) => [
+						{
+							text: `Release ${jail.username ? `@${jail.username}` : jail.id}`,
+							callback_data: `unmute_${jail.id}`,
+						},
+					]),
+				};
+			})(),
+		});
 		autoDeleteInGroup(ctx, msg.message_id);
 	});
 

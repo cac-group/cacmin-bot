@@ -45,6 +45,10 @@ Every callback must still terminate in an answer (the finally guarantees it).
 - `/addaction` (no args) → `globalActionKeyboard` → action or "apply".
 - `/addspamreact` (no args) → field → pattern.
 - `/ratelimitreset` (DM) → window → payment instructions.
+- `/viewactions`, `/viewwhitelist`, `/listrestrictions`, `/listratelimits`,
+  `/viewmutes`, `/listspamreacts`, and `/listidentityblocks` → one management
+  button per stored row (remove/reset/unmute/release); the buttons re-check the
+  same role as the command that opened them.
 - Giveaway/duel buttons → their own flows.
 
 ## Permission model
@@ -54,6 +58,11 @@ them, and the menu itself only exposes authorized categories: `verifyAdminRole` 
 `verifyOwner` for owner-only flows such as spam-react patterns. Role and list
 actions additionally gate per action (only owners promote admins). This matches
 the `adminOrHigher` / `ownerOnly` middleware on the commands.
+
+`elevated` is a trusted-user tier, not a junior moderator: it sees the shared
+account category (create only) and user commands, and no Moderation, Lists,
+Roles, or Statistics category. See [access-control.md](access-control.md) for
+the full matrix.
 
 ## Removed dead code
 

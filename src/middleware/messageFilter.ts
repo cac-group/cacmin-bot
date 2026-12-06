@@ -141,10 +141,10 @@ export const messageFilterMiddleware: MiddlewareFn<Context> = async (
 			return;
 		}
 
-		// Flood limiter: delete the burst and jail the sender. Elevated users
-		// (owners/admins already returned above) are never jailed. No chat
-		// message is sent; only the offending messages are removed.
-		if (isGroupChat && user?.role !== "elevated") {
+		// Flood limiter: delete the burst and jail the sender. Whitelisted users,
+		// owners, and admins already returned above; elevated users are not exempt.
+		// No chat message is sent; only the offending messages are removed.
+		if (isGroupChat) {
 			const floodUserId = ctx.from.id;
 			const burst = SpamLimiterService.recordMessage(
 				floodUserId,

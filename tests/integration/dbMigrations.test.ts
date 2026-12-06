@@ -11,6 +11,7 @@ import { runMigration as run015 } from "../../src/migrations/015_rejoin_cooldown
 import { runMigration as run016 } from "../../src/migrations/016_membership_events";
 import { runMigration as run017 } from "../../src/migrations/017_rejoin_last_join";
 import { runMigration as run018 } from "../../src/migrations/018_multi_denom";
+import { runMigration as run019 } from "../../src/migrations/019_global_action_creator";
 import { Database } from "../../src/sqlite";
 
 const DB_PATH = join(__dirname, `../test-data/db-migrations-${process.pid}.db`);
@@ -499,5 +500,52 @@ describe("migration 017 rejoin last join", () => {
 
 		// Idempotent: the marker short-circuits a second run.
 		expect(run018(db).errors).toEqual([]);
+	});
+});
+
+describe("migration 019 global action creator", () => {
+	it("adds created_by without touching existing rows and is idempotent", () => {
+		db.exec(`
+			CREATE TABLE global_restrictions (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				restriction TEXT NOT NULL,
+				restricted_action TEXT,
+				metadata TEXT,
+				restricted_until INTEGER,
+				created_at INTEGER DEFAULT (strftime('%s', 'now'))
+			);
+		`);
+		db.prepare(
+			"INSERT INTO global_restrictions (restriction, restricted_action, created_at) VALUES ('no_specific_gif', 'gif-id', 1000)",
+		).run();
+
+		const first = run019(db);
+		expect(first.errors).toEqual([]);
+		const row = db
+			.prepare(
+				"SELECT restriction, restricted_action, created_by FROM global_restrictions WHERE id = 1",
+			)
+			.get() as {
+			restriction: string;
+			restricted_action: string;
+			created_by: number | null;
+		};
+		expect(row).toEqual({
+			restriction: "no_specific_gif",
+			restricted_action: "gif-id",
+			created_by: null,
+		});
+		expect(
+			num(
+				"SELECT COUNT(*) AS v FROM system_state WHERE key='migration_019_global_action_creator'",
+			),
+		).toBe(1);
+
+		expect(run019(db).errors).toEqual([]);
+		expect(
+			num(
+				"SELECT COUNT(*) AS v FROM pragma_table_info('global_restrictions') WHERE name = 'created_by'",
+			),
+		).toBe(1);
 	});
 });

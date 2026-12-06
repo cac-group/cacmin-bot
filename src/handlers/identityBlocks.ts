@@ -334,6 +334,7 @@ Field: ${existing.match_field}`,
 						})
 						.join("\n");
 
+		const owner = Boolean(ctx.from?.id && isOwner(ctx.from.id));
 		await ctx.reply(
 			fmt`${bold("Identity Block Patterns")}
 
@@ -343,7 +344,47 @@ ${bold("Built-in patterns")}:
 ${BUILTIN_IDENTITY_PATTERNS.map((p) => `[${p.matchField}] ${p.raw}`).join("\n")}
 
 Use ${code("/removeidentityblock <id>")} to remove a custom pattern.`,
+			{
+				reply_markup: owner
+					? {
+							inline_keyboard: rows.map((row) => [
+								{
+									text: `Remove #${row.id}`,
+									callback_data: `delidb_${row.id}`,
+								},
+							]),
+						}
+					: undefined,
+			},
 		);
+	});
+
+	bot.action(/^delidb_(\d+)$/, async (ctx) => {
+		const userId = ctx.from?.id;
+		if (!userId || !isOwner(userId)) {
+			return ctx.answerCbQuery("Owner permissions required.");
+		}
+		const id = Number(ctx.match[1]);
+		const existing = get<IdentityBlockRow>(
+			"SELECT * FROM identity_block_patterns WHERE id = ?",
+			[id],
+		);
+		if (!existing) {
+			return ctx.answerCbQuery("That pattern no longer exists.");
+		}
+		execute("DELETE FROM identity_block_patterns WHERE id = ?", [id]);
+		invalidateIdentityBlockCache();
+		StructuredLogger.logSecurityEvent("Identity block pattern removed", {
+			userId,
+			operation: "remove_identity_block",
+			patternId: id,
+			pattern: existing.pattern,
+			matchField: existing.match_field,
+			source: "button",
+		});
+		const text = `Identity block pattern #${id} removed.`;
+		await ctx.editMessageText(text).catch(() => ctx.reply(text));
+		return ctx.answerCbQuery("Pattern removed.");
 	});
 
 	bot.command("testidentityblock", ownerOnly, async (ctx) => {

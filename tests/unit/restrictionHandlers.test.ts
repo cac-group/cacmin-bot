@@ -51,6 +51,7 @@ describe("restriction removal handlers", () => {
 			command: vi.fn((name: string, ...handlers: any[]) => {
 				commands.set(name, handlers[handlers.length - 1]);
 			}),
+			action: vi.fn(),
 		};
 
 		registerRestrictionHandlers(bot as any);

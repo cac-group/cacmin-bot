@@ -94,9 +94,11 @@ restate it here. Engineering invariants:
 
 Four tiers, `owner > admin > elevated > pleb`, enforced by middleware guards
 `ownerOnly`, `adminOrHigher`, and `elevatedOrHigher`
-(`src/middleware/index.ts`; `elevatedAdminOnly` is a deprecated alias). Separation
-of powers is deliberate: admins moderate but have no treasury, config, or wallet
-access, and the promotion hierarchy is owner → admin/elevated, admin → elevated.
+(`src/middleware/index.ts`). Separation of powers is deliberate: admins moderate
+but have no treasury, config, or wallet access; `elevated` is a trusted-user
+tier with `/createshared` only and no moderation/list/role/statistics commands,
+and the promotion hierarchy is owner → admin/elevated, admin → elevated.
+See [access-control.md](access-control.md).
 
 ## Relationships
 

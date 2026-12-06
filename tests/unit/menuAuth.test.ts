@@ -15,9 +15,10 @@ describe("role-filtered main menu", () => {
 		]);
 	});
 
-	it("adds moderation for elevated users", () => {
-		expect(callbacks("elevated")).toContain("menu_moderation");
+	it("does not add moderation for elevated users", () => {
+		expect(callbacks("elevated")).not.toContain("menu_moderation");
 		expect(callbacks("elevated")).not.toContain("menu_lists");
+		expect(callbacks("elevated")).not.toContain("menu_roles");
 		expect(callbacks("elevated")).not.toContain("menu_stats");
 	});
 

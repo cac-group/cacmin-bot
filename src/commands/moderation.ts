@@ -8,20 +8,136 @@
 
 import type { Context, Telegraf } from "telegraf";
 import { bold, code, fmt } from "telegraf/format";
+import type { InlineKeyboardMarkup } from "telegraf/types";
+import { config } from "../config";
 import { execute, get } from "../database";
 import { adminOrHigher, ownerOnly } from "../middleware/index";
-import { releaseMember } from "../services/chatMuteService";
+import {
+	type ActiveMuteSummary,
+	hasStoredBinding,
+	listActiveMutes,
+	releaseMember,
+} from "../services/chatMuteService";
 import { DEFAULT_JAIL_BAIL_AMOUNT, JailService } from "../services/jailService";
+import { RateLimitService } from "../services/rateLimitService";
+import { cancelOpenCooldown } from "../services/rejoinCooldownService";
 import { autoDeleteInGroup } from "../utils/autoDelete";
 import { jailDurationKeyboard } from "../utils/keyboards";
 import { logger, StructuredLogger } from "../utils/logger";
 import { AmountPrecision } from "../utils/precision";
-import { isImmuneToModeration } from "../utils/roles";
+import { isAdminOrOwner, isImmuneToModeration } from "../utils/roles";
 import {
 	formatUserIdDisplay,
 	getRemainingArgs,
 	resolveTargetUser,
 } from "../utils/userResolver";
+
+function muteKindsLabel(mute: ActiveMuteSummary): string {
+	if (mute.kinds) return mute.kinds;
+	return "jail (legacy)";
+}
+
+function buildMuteKeyboard(mutes: ActiveMuteSummary[]): InlineKeyboardMarkup {
+	return {
+		inline_keyboard: mutes.map((mute) => [
+			{
+				text: `Unmute ${mute.username ? `@${mute.username}` : mute.userId}`,
+				callback_data: `unmute_${mute.userId}`,
+			},
+		]),
+	};
+}
+
+function formatMuteList(mutes: ActiveMuteSummary[]): string {
+	const now = Math.floor(Date.now() / 1000);
+	return mutes
+		.map((mute) => {
+			const minutes = Math.max(1, Math.ceil((mute.muteUntil - now) / 60));
+			const name = mute.username ? `@${mute.username}` : `user ${mute.userId}`;
+			return `• ${name} (${mute.userId})\n  ${muteKindsLabel(mute)} · ${minutes} min remaining`;
+		})
+		.join("\n\n");
+}
+
+/**
+ * Clear every mute kind for a user and restore their chat permissions.
+ * Only touches Telegram when the bot owns mute state, so a manual restriction
+ * applied by a human moderator is never widened. Database state is cleared even
+ * when the Telegram restore fails.
+ */
+export async function releaseUserMutes(
+	ctx: Context,
+	userId: number,
+	adminId: number,
+): Promise<{
+	chatId: number | null;
+	restored: boolean;
+	hadBotMute: boolean;
+}> {
+	const now = Math.floor(Date.now() / 1000);
+	const chatId =
+		ctx.chat?.type === "private" ? config.groupChatId : ctx.chat?.id;
+	const hadBotMute =
+		hasStoredBinding(userId) ||
+		Boolean(
+			get<{ id: number }>(
+				"SELECT id FROM users WHERE id = ? AND muted_until > ?",
+				[userId, now],
+			),
+		) ||
+		Boolean(
+			get<{ id: number }>(
+				"SELECT id FROM jailings WHERE user_id = ? AND paid = 0 AND muted_until > ?",
+				[userId, now],
+			),
+		);
+
+	if (!hadBotMute) {
+		return { chatId: chatId || null, restored: false, hadBotMute };
+	}
+
+	let restored = false;
+	if (chatId) {
+		try {
+			await releaseMember({ telegram: ctx.telegram, chatId, userId });
+			restored = true;
+		} catch (error) {
+			logger.error("Failed to restore user permissions while unmuting", {
+				userId,
+				chatId,
+				error,
+			});
+		}
+	}
+
+	// Clear database state even if Telegram rejected the restore, so the filter
+	// stops enforcing a mute the admin has explicitly lifted.
+	execute("DELETE FROM user_rate_limit_mutes WHERE user_id = ?", [userId]);
+	RateLimitService.clearUsage(userId);
+	execute("UPDATE users SET muted_until = NULL, updated_at = ? WHERE id = ?", [
+		now,
+		userId,
+	]);
+	execute(
+		"UPDATE jailings SET paid = 1, paid_at = ? WHERE user_id = ? AND paid = 0",
+		[now, userId],
+	);
+	// Clears the frozen cooldown remainder and its cooldown jailing too.
+	cancelOpenCooldown(userId, now);
+
+	JailService.logJailEvent(
+		userId,
+		"unjailed",
+		adminId,
+		undefined,
+		0,
+		undefined,
+		undefined,
+		{ source: "unmute" },
+	);
+
+	return { chatId: chatId || null, restored, hadBotMute };
+}
 
 /**
  * Registers all moderation commands with the bot.
@@ -295,6 +411,116 @@ The bot may lack admin permissions or the user may have left.`,
 
 	bot.command("unjail", adminOrHigher, unjailHandler);
 	bot.command("unsilence", adminOrHigher, unjailHandler); // Alias for unjail
+
+	/**
+	 * Command: /viewmutes (alias: /mutes)
+	 * List every active mute or jail with a one-click Unmute button.
+	 *
+	 * Permission: Admin or owner
+	 */
+	const viewMutesHandler = async (ctx: Context) => {
+		try {
+			const mutes = listActiveMutes();
+			if (mutes.length === 0) {
+				return ctx.reply("No users are currently muted or jailed.");
+			}
+			const shown = mutes.slice(0, 25);
+			const overflow =
+				mutes.length > shown.length
+					? `\n\n…and ${mutes.length - shown.length} more. Use /unmute <user> for the rest.`
+					: "";
+			await ctx.reply(
+				`Active mutes and jails (${mutes.length}):\n\n${formatMuteList(shown)}${overflow}`,
+				{
+					reply_markup: buildMuteKeyboard(shown),
+				},
+			);
+		} catch (error) {
+			StructuredLogger.logError(error as Error, {
+				userId: ctx.from?.id,
+				operation: "view_mutes",
+			});
+			await ctx.reply("An error occurred while fetching active mutes.");
+		}
+	};
+
+	bot.command("viewmutes", adminOrHigher, viewMutesHandler);
+	bot.command("mutes", adminOrHigher, viewMutesHandler);
+
+	/**
+	 * Command: /unmute
+	 * Clear every mute kind (rate limit, flood, jail, cooldown, restriction,
+	 * reaction spam, duel) and restore the member's chat permissions.
+	 *
+	 * Permission: Admin or owner
+	 */
+	bot.command("unmute", adminOrHigher, async (ctx) => {
+		const adminId = ctx.from?.id;
+		if (!adminId) return;
+		const args = ctx.message?.text.split(/\s+/).slice(1) || [];
+		const target = resolveTargetUser(ctx, args);
+		if (!target) {
+			return ctx.reply(
+				"Usage: /unmute <@username|userId> or reply to a user's message",
+			);
+		}
+
+		const result = await releaseUserMutes(ctx, target.userId, adminId);
+		if (!result.hadBotMute) {
+			return ctx.reply(
+				`No bot-managed mute or jail found for ${formatUserIdDisplay(target.userId)}.`,
+			);
+		}
+		StructuredLogger.logSecurityEvent("User unmuted", {
+			adminId,
+			userId: target.userId,
+			operation: "unmute",
+			telegramRestored: result.restored,
+		});
+		const note = !result.chatId
+			? "\n\nNo group chat is configured; Telegram permissions were not touched."
+			: result.restored
+				? ""
+				: "\n\nDatabase cleared, but Telegram permissions could not be restored (the user may have left or the bot lacks rights).";
+		await ctx.reply(
+			`All mutes and jail state cleared for ${formatUserIdDisplay(target.userId)}.${note}`,
+		);
+	});
+
+	bot.action(/^unmute_(\d+)$/, async (ctx) => {
+		const adminId = ctx.from?.id;
+		if (!adminId || !isAdminOrOwner(adminId)) {
+			return ctx.answerCbQuery("Admin permissions required.");
+		}
+		const targetId = Number(ctx.match[1]);
+		const result = await releaseUserMutes(ctx, targetId, adminId);
+		StructuredLogger.logSecurityEvent("User unmuted", {
+			adminId,
+			userId: targetId,
+			operation: "unmute",
+			source: "button",
+			telegramRestored: result.restored,
+		});
+
+		const mutes = listActiveMutes();
+		const restoreNote = !result.hadBotMute
+			? "\n\nNo bot-managed mute was found."
+			: !result.chatId
+				? "\n\nNo group chat is configured; Telegram permissions were not touched."
+				: result.restored
+					? ""
+					: "\n\nDatabase cleared, but Telegram permissions could not be restored.";
+		const text =
+			mutes.length > 0
+				? `User ${formatUserIdDisplay(targetId)} unmuted.${restoreNote}\n\nActive mutes and jails (${mutes.length}):\n\n${formatMuteList(mutes)}`
+				: `User ${formatUserIdDisplay(targetId)} unmuted.${restoreNote} No active mutes remain.`;
+		await ctx
+			.editMessageText(text, {
+				reply_markup: mutes.length > 0 ? buildMuteKeyboard(mutes) : undefined,
+			})
+			.catch(() => ctx.reply(text));
+		await ctx.answerCbQuery("Unmuted.");
+	});
 
 	/**
 	 * Command: /warn

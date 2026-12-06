@@ -180,9 +180,9 @@ async function main() {
 		registerCrawlCommands(bot); // Owner-driven identity backfill crawl
 		registerGamblingCommands(bot); // Roll gambling game
 		registerDuelCommands(bot); // Duel 2-player game
-		registerCallbackHandlers(bot); // Inline keyboard callback handlers
 		registerSpamReactHandlers(bot); // Spam reaction pattern management
 		registerIdentityBlockHandlers(bot); // Identity block pattern management
+		registerCallbackHandlers(bot); // Inline keyboard callback handlers
 		registerReactionSpamHandler(bot); // Reaction-based spam detection
 
 		// Session text handler for multi-step interactive flows
